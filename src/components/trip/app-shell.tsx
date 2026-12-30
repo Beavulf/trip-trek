@@ -1,5 +1,6 @@
 "use client";
 
+import { useIsOnline } from "@/hooks/use-is-online";
 import { useHeaderDay } from "@/hooks/trip/use-header-day";
 import { useTrip, useCurrentTripId } from "@/hooks/use-trip";
 import { useTripStore, type TripTab } from "@/lib/trip-store";
@@ -168,6 +169,7 @@ export function AppShell({ children, onTabIntent }: { children: ReactNode; onTab
     url.searchParams.delete("feedback");
     window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
   }, [openFeedback]);
+  const online = useIsOnline();
   const summary = useTrip();
   const tripLoading = summary.isLoading;
   const denied = summary.error && "status" in summary.error && [401, 403, 404].includes(Number(summary.error.status));
@@ -235,9 +237,11 @@ export function AppShell({ children, onTabIntent }: { children: ReactNode; onTab
     ? shownDay < 1
       ? startLine
       : `День ${shownDay}/${trip.settings.totalDays}${shownCity ? ` · ${shownCity}` : ""}`
-    : tripLoading || choosingTrip
-      ? listFailed ? "нет связи" : "загрузка…"
-      : "нет активной поездки";
+    : !online || summary.isPaused || list.isPaused
+      ? "без сети"
+      : tripLoading || choosingTrip
+        ? listFailed ? "нет связи" : "загрузка…"
+        : "нет активной поездки";
 
   return (
     <MotionConfig reducedMotion={look.calm ? "always" : "user"}>

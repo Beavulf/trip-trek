@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ChevronRight, ExternalLink, Heart, Lightbulb, MapPin, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { readIdeaMapLink } from "@/lib/map-discovery";
 import { useIdeas, type Idea } from "@/hooks/trip/use-ideas";
 import type { Day } from "@/lib/types";
 import { resolveCityCoords } from "@/lib/city-coords";
@@ -39,7 +40,7 @@ export function TripIdeas({ tripId, days, target, canEdit, onDay }: Props) {
     if (!value) { move(""); remove(""); change.reset(); }
   }
   function prepare(idea: Idea) {
-    move(idea.id); select(target?.id ?? ""); locate(null); type(""); change.reset();
+    move(idea.id); select(target?.id ?? ""); locate(readIdeaMapLink(idea.url, idea.comment)); type(""); change.reset();
   }
   function paste(value: string) {
     const match = /https:\/\/[^\s]+/i.exec(value);
@@ -55,7 +56,7 @@ export function TripIdeas({ tripId, days, target, canEdit, onDay }: Props) {
       {current && canEdit && !current.placeId ? <div className="space-y-3">
         <h3 className="font-semibold [overflow-wrap:anywhere]">{current.text}</h3>
         <label className="block space-y-1 text-sm">День маршрута
-          <select className={field} value={day?.id ?? ""} onChange={e => {select(e.target.value); locate(null); type("");}}>
+          <select className={field} value={day?.id ?? ""} onChange={e => {select(e.target.value); locate(readIdeaMapLink(current.url, current.comment)); type("");}}>
             {days.map(d => <option key={d.id} value={d.id}>День {d.dayNumber} · {d.city}</option>)}
           </select>
         </label>

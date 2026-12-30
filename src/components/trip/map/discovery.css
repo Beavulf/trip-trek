@@ -1,0 +1,75 @@
+/* Новичковая подсказка о туре не должна перекрывать кнопки прогулки.
+   Обычные уведомления о сохранении и ошибках остаются видимыми. */
+body.map-fs .tt-tour-offer,
+body:has(.trip-map-surface[data-map-active="true"] :is([data-road-panel],[data-explore-panel],.map-walk-controls)) .tt-tour-offer {
+  display: none !important;
+}
+.trip-map-surface {
+  container: trip-map / size;
+  isolation: isolate;
+}
+.trip-map-surface .leaflet-container {
+  touch-action: none;
+  outline-offset: -3px;
+}
+.explore-poi, .explore-location {
+  display: grid;
+  place-items: center;
+}
+.explore-poi span, .explore-location span {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1;
+  background: #0e5960;
+  color: #fff;
+  border: 2px solid white;
+  border-radius: 50%;
+  box-shadow: 0 2px 6px #102e4155;
+  font: 700 13px/1 system-ui, sans-serif;
+}
+.explore-location span {
+  background: #e25822;
+  border-radius: 50% 50% 3px 50%;
+  transform: rotate(45deg);
+}
+.explore-location span::after {
+  content: "";
+  background: white;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.explore-poi.is-active span, .explore-poi:focus-visible span {
+  background: #bf430e;
+  box-shadow: 0 0 0 5px #f86e2145, 0 3px 10px #102e4155;
+}
+.trip-map-surface .map-explore-actions {
+  max-width: calc(100% - 4.5rem);
+}
+.map-fs .trip-map-surface {
+  top: env(safe-area-inset-top, 0px);
+  bottom: env(safe-area-inset-bottom, 0px);
+  left: env(safe-area-inset-left, 0px);
+  right: env(safe-area-inset-right, 0px);
+}
+@container trip-map (height < 545px) {
+  .map-tool-stack {
+    display: grid;
+    grid-auto-flow: column;
+    grid-template-rows: repeat(4, 44px);
+    direction: rtl;
+  }
+}
+@container trip-map (height < 403px) {
+  .map-tool-stack { grid-template-rows: repeat(3, 44px); }
+}
+@container trip-map (width < 400px) and (height >= 425px) {
+  .map-tool-stack {
+    display: flex;
+    gap: 3px;
+  }
+}
+@container trip-map (width < 324px) {
+  .map-explore-actions button { padding-inline: 8px; }
+}

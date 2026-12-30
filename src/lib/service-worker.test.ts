@@ -84,14 +84,14 @@ describe("офлайн-оболочка TripTrek", () => {
     expect(sw.put).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["/?day=2", "/?tab=info", "/?tab=itinerary"])("для %s берёт общую оболочку и не пишет URL", async path => {
+  it.each(["/?day=2", "/?tab=info", "/?tab=itinerary", "/?tab=map"])("для %s берёт общую оболочку и не пишет URL", async path => {
     const sw = worker({});
     expect(await sw.request(path, "navigate")).toBe(1);
     expect(sw.match).toHaveBeenCalledWith("/");
     expect(sw.put).not.toHaveBeenCalled();
   });
 
-  it.each(["/?day=1&code=x", "/?tab=info&token=x", "/?day=0", "/?tab=admin"])("не обслуживает %s", async path => {
+  it.each(["/?day=1&code=x", "/?tab=info&token=x", "/?tab=map&lat=33", "/?day=0", "/?tab=admin"])("не обслуживает %s", async path => {
     expect(await worker().request(path, "navigate")).toBe(0);
   });
 

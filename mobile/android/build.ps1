@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$Sdk,
     [Parameter(Mandatory)][string]$OutDir,
-    [switch]$Stand
+    [switch]$Stand,
+    [ValidateRange(1024, 65535)][int]$StandPort = 3351
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -19,7 +20,8 @@ $signer = Join-Path $tools 'lib\apksigner.jar'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $package = 'by.net.guildledger.triptrek'
 $buildPackage = if ($Stand) { "$package.stand" } else { $package }
-$origin = if ($Stand) { 'http://localhost:3351' } else { 'https://triptrek.guild-ledger.net.by' }
+if (-not $Stand -and $PSBoundParameters.ContainsKey('StandPort')) { throw '-StandPort requires -Stand' }
+$origin = if ($Stand) { "http://localhost:$StandPort" } else { 'https://triptrek.guild-ledger.net.by' }
 $file = if ($Stand) { 'TripTrek-Stand.apk' } else { 'TripTrek-Preview.apk' }
 
 function Invoke-TripBuildTool {

@@ -7,6 +7,8 @@ import { SharedIdea } from "@/components/trip/shared-idea";
 import { useClientHealth } from "@/hooks/trip/use-client-health";
 import { AppShell } from "@/components/trip/app-shell";
 import { InfoPanel } from "@/components/trip/info";
+import { OfflineMapTab } from "@/components/trip/info/OfflineMapTab";
+import { useIsOnline } from "@/hooks/use-is-online";
 import { Dashboard } from "@/components/trip/dashboard";
 import { DashboardSkeleton } from "@/components/trip/dashboard/DashboardSkeleton";
 import { SessionError } from "@/components/auth/session-error";
@@ -108,14 +110,19 @@ function TripContent({ tripId }: { tripId: string }) {
   // Жизненный цикл ограничен парой пользователь + поездка. Учитываем и
   // восстановленную вкладку, когда setActiveTab вообще не вызывался.
   const [mapEverOpened, keepMap] = useState(false);
-  const tab = useQuery({ ...tabOptions(activeTab), placeholderData: keepPreviousData });
+  const online = useIsOnline();
+  // Сохраняем уже открытую карту и активную прогулку при кратком обрыве связи.
+  // Для холодного запуска без сети данные маршрута в памяти недоступны.
+  const savedMap = activeTab === "map" && !online &&
+    (!mapEverOpened || !client.getQueryData(routeOptions(tripId).queryKey));
+  const tab = useQuery({ ...tabOptions(savedMap ? "info" : activeTab), placeholderData: keepPreviousData });
   // Сохраняем вид карты после первого посещения. Подписка сама ничего не загружает.
   const MapView = useQuery({ ...tabOptions("map"), enabled: false }).data?.View;
-  const shown = tab.data?.key;
+  const shown = savedMap ? "map" : tab.data?.key;
   const View = tab.data?.View;
   const pending = tab.isPlaceholderData || tab.isPending;
   useClientHealth(shown, pending);
-  if (shown === "map" && !mapEverOpened) keepMap(true);
+  if (shown === "map" && !savedMap && !mapEverOpened) keepMap(true);
 
   // Подписки первой открытой вкладки уже забрали свои ответы. Остатки
   // не должны пригодиться при возврате из другого раздела или после правок.
@@ -139,9 +146,10 @@ function TripContent({ tripId }: { tripId: string }) {
         <div className="tab-progress" role="status" aria-label="Загрузка раздела" />
       )}
       <div inert={pending} aria-busy={pending}>
-        {(mapEverOpened || shown === "map") && MapView && (
-          <div className={cn(shown !== "map" && "hidden")} aria-hidden={shown !== "map"}>
-            <SectionView View={MapView} active={shown === "map"} />
+        {savedMap && <OfflineMapTab />}
+        {(mapEverOpened || (shown === "map" && !savedMap)) && MapView && (
+          <div className={cn((shown !== "map" || savedMap) && "hidden")} aria-hidden={shown !== "map" || savedMap}>
+            <SectionView View={MapView} active={shown === "map" && !savedMap} />
           </div>
         )}
         {shown && shown !== "map" && View && (
@@ -197,7 +205,12 @@ export function MainApp() {
     const dayLink = /^\?day=[1-9]\d{0,4}$/.test(search);
     // Вне сети ленивые вкладки и API могут быть недоступны. «В дорогу»
     // входит в основную сборку и читает номер дня из ссылки на сохранённый план.
-    if (!navigator.onLine && (dayLink || (!search && store.activeTab !== "dashboard"))) {
+    if (search === "?tab=map") {
+      store.setActiveTab("map");
+      window.history.replaceState(window.history.state, "", "/" + window.location.hash);
+      return;
+    }
+    if (!navigator.onLine && (dayLink || (!search && store.activeTab !== "dashboard" && store.activeTab !== "map"))) {
       store.setActiveTab("info");
       return;
     }

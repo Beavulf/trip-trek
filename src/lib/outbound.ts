@@ -29,6 +29,63 @@ export interface FetchJsonOptions {
   body?: string;
   /** ретраить и на 4xx (по умолчанию — только сеть/5xx) */
   retryOn4xx?: boolean;
+  /** Отмена клиентом. Таймаут отдельной попытки остаётся в силе. */
+  signal?: AbortSignal;
+  /** Лимит распакованного ответа до разбора JSON. */
+  maxBytes?: number;
+  redirect?: RequestRedirect;
+  /** Для различения недоступности сервиса и отказа в поиске пути. */
+  onStatus?: (status: number) => void;
+}
+
+async function boundedBytes(res: Response, maxBytes: number): Promise<Uint8Array | null> {
+  if (!res.ok || !res.body || Number(res.headers.get("content-length")) > maxBytes) {
+    void res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        void reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const result = new Uint8Array(bytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return result;
+}
+
+async function boundedJson(res: Response, maxBytes: number): Promise<unknown> {
+  const bytes = await boundedBytes(res, maxBytes);
+  return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+}
+
+/** Небольшие двоичные ответы. Обязательны лимит и общий дедлайн вызывающего кода. */
+export async function fetchBytes(url: string, signal: AbortSignal, maxBytes: number) {
+  if (signal.aborted) return null;
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "TripTrek/1.0 (travel planner app)" },
+      cache: "no-store", redirect: "error", signal,
+    });
+    return await boundedBytes(res, maxBytes);
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchJson<T>(
@@ -37,7 +94,10 @@ export async function fetchJson<T>(
 ): Promise<T | null> {
   const { timeoutMs = 8000, retries = 1, cacheSec, headers, method = "GET", body } = opts;
 
-  if (method === "GET" && cacheSec && cacheSec > 0) {
+  if (opts.signal?.aborted) return null;
+  // Ответ с другими правилами перехода или лимитом размера нельзя взять из общего кэша URL.
+  const cacheable = method === "GET" && !!cacheSec && cacheSec > 0 && !opts.redirect && opts.maxBytes === undefined && !opts.onStatus;
+  if (cacheable) {
     const hit = cache.get(url);
     if (hit && Date.now() - hit.at < cacheSec * 1000) {
       return hit.value as T;
@@ -45,11 +105,15 @@ export async function fetchJson<T>(
   }
 
   for (let attempt = 0; attempt <= retries; attempt++) {
+    if (opts.signal?.aborted) return null;
     try {
+      const timeout = AbortSignal.timeout(timeoutMs);
       const res = await fetch(url, {
         method,
         body,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+        redirect: opts.redirect,
+        ...(opts.signal ? { cache: "no-store" as const } : {}),
         headers: {
           // Nominatim требует идентифицирующий UA (политика использования)
           "User-Agent": "TripTrek/1.0 (travel planner app)",
@@ -57,9 +121,10 @@ export async function fetchJson<T>(
         },
       });
 
+      opts.onStatus?.(res.status);
       if (res.ok) {
-        const value = (await res.json()) as T;
-        if (method === "GET" && cacheSec && cacheSec > 0) {
+        const value = (opts.maxBytes === undefined ? await res.json() : await boundedJson(res, opts.maxBytes)) as T;
+        if (cacheable) {
           if (cache.size >= CACHE_MAX) {
             // простая ротация: выкидываем первую запись
             const firstKey = cache.keys().next().value;
@@ -70,12 +135,13 @@ export async function fetchJson<T>(
         return value;
       }
 
+      void res.body?.cancel().catch(() => undefined);
       // 4xx — ретраить бессмысленно (кроме явно запрошенного retryOn4xx)
       if (res.status < 500 && !opts.retryOn4xx) return null;
     } catch {
       // сеть/таймаут — на следующий круг
     }
-    if (attempt < retries) {
+    if (attempt < retries && !opts.signal?.aborted) {
       await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
     }
   }

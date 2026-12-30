@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { walkingEndpoint } from "@/lib/walking-endpoint";
 import { db } from "@/lib/db";
 import { requireTripMember } from "@/lib/api-auth";
 import { calculateCurrentDayNumber } from "@/lib/trip-days";
@@ -79,6 +80,8 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     days,
     meta: {
+      // Только внутренний роутер получает план при обычном просмотре карты.
+      localWalking: walkingEndpoint()?.internal ?? false,
       title: trip.title,
       destination: trip.destination,
       currency: trip.currency,

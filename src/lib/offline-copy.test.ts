@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cancelRejectedExpense, pendingExpenseCount, pendingExpenses, queueExpense, uploadExpenses } from "./budget/offline-expenses";
 import { otherSavedTrips, parseTravelPack, saveTravelPack, travelPackSource } from "./travel-pack";
-import { clearOfflineData, forgetOfflineTrip, fetchSession, fetchWithOfflineCopy, readOfflineCopy, readOfflineUser, reviewTripCopies, saveOfflineCopy, saveOfflineUser, syncTicketTrips, ticketChangeKey, ticketGrant } from "./offline-copy";
+import { clearOfflineData, forgetOfflineTrip, fetchSession, fetchWithOfflineCopy, readOfflineCopy, readOfflineUser, reviewTripCopies, saveOfflineCopy, saveOfflineUser, syncTicketTrips, ticketChangeKey, ticketGrant, walkDistanceKey } from "./offline-copy";
 import { draftKey, readDraft, writeDraft } from "./form-draft";
+import type { DayWalk } from "./offline-walk";
+
+vi.mock("./offline-streets", () => ({
+  renderOfflineStreets: async () => "data:image/webp;base64,UkZNQg==",
+}));
 
 function fakeStorage(): Storage {
   const m = new Map<string, string>();
@@ -34,6 +39,31 @@ describe("копия на устройстве", () => {
     tripId: "t1", paidById: "me", category: "other", description: "Поезд",
     originalAmount: 20, originalCurrency: "EUR",
   };
+
+  it("очищает только выбранный километраж и отзывает доступ без зависимости от билетов", async () => {
+    saveOfflineUser({ id: "me" });
+    const first = walkDistanceKey("me", "t1");
+    const second = walkDistanceKey("me", "t2");
+    const foreign = walkDistanceKey("other", "t1");
+    for (const key of [first, second, foreign]) localStorage.setItem(key, '{"day":100}');
+    const review = reviewTripCopies("me", "t1");
+    expect(review.labels).toEqual(["Личный километраж"]);
+    localStorage.setItem(first, '{"day":112}');
+    await expect(review.clear()).rejects.toThrow("изменились");
+    await reviewTripCopies("me", "t1").clear();
+    expect(localStorage.getItem(first)).toBeNull();
+    expect(localStorage.getItem(second)).not.toBeNull();
+    expect(localStorage.getItem(foreign)).not.toBeNull();
+    localStorage.setItem(first, '{"day":150}');
+    syncTicketTrips("me", [{ id: "t2", members: [{ userId: "me" }] }]);
+    expect(localStorage.getItem(first)).toBeNull();
+    expect(localStorage.getItem(second)).not.toBeNull();
+    forgetOfflineTrip("t2");
+    expect(localStorage.getItem(second)).toBeNull();
+    localStorage.setItem(first, '{"day":200}');
+    await fetchSession(async () => json({ user: { id: "new" } }));
+    expect(localStorage.getItem(first)).toBeNull();
+  });
 
   it("очистка выбранной поездки сохраняет билеты без согласия на их удаление, черновики и очередь", async () => {
     saveOfflineUser({ id: "me" });
@@ -368,6 +398,57 @@ describe("копия на устройстве", () => {
       expect(parseTravelPack(raw(), "t2", "u1")).toBeNull();
       expect(parseTravelPack(raw(), "t1", "u2")).toBeNull();
       expect(parseTravelPack("{", "t1", "u1")).toBeNull();
+    });
+
+    it("без путей сохраняет прежний формат веб- и мобильной копии", async () => {
+      await load();
+      expect(JSON.parse(raw()!)).not.toHaveProperty("walks");
+      const pack = parseTravelPack(raw(), "t1", "u1");
+      expect(pack).not.toBeNull();
+      expect(pack).not.toHaveProperty("walks");
+      const empty = JSON.stringify({ ...JSON.parse(raw()!), walks: [] });
+      expect(parseTravelPack(empty, "t1", "u1")).toEqual(pack);
+    });
+
+    it("убирает копию после полного подтверждённого списка без этой поездки", async () => {
+      await load();
+      syncTicketTrips("u2", []);
+      syncTicketTrips("u1", [{ id: "another", members: [] }]);
+      expect(raw()).toBeTruthy();
+      syncTicketTrips("u1", []);
+      expect(raw()).toBeNull();
+    });
+
+    it("при ручной очистке в другом окне устаревший запрос не вернёт копию", async () => {
+      await load();
+      mock(...responses);
+      const request = load();
+      localStorage.removeItem("tt_offline_pack_t1");
+      await expect(request).rejects.toThrow("другой вкладке");
+      expect(raw()).toBeNull();
+    });
+
+    it("путь сохраняется с тем же планом, переживает его обновление и очищается вместе с ним", async () => {
+      const points = [{lat: 48, lng: 11}, {lat: 48.01, lng: 11}];
+      const data = { meta: { title: "Тур", currency: "EUR" }, days: [{
+        dayNumber: 3, date: "2026-04-04", city: "Мюнхен", title: "", places: points.map((p, i) => ({...p, name: "Пункт " + i}))
+      }] };
+      const walk: DayWalk = { dayNumber: 3, points, route: {
+        path: points, legs: [{meters: 1500, seconds: 1200, startIndex: 0, endIndex: 1}],
+        steps: [], source: "Valhalla", meters: 1500, seconds: 1200,
+      }};
+      mock(data, [], []);
+      const saved = await saveTravelPack("t1", "u1", new AbortController().signal, true, walk);
+      expect(saved?.image).toContain("data:image/webp");
+      mock(data, [], []);
+      await load();
+      const pack = parseTravelPack(raw(), "t1", "u1");
+      expect(pack?.walks).toEqual([saved]);
+      mock(...responses);
+      await expect(saveTravelPack("t1", "u1", new AbortController().signal, true, walk)).rejects.toThrow("План дня изменился");
+      expect(parseTravelPack(raw(), "t1", "u1")?.walks).toEqual([saved]);
+      await reviewTripCopies("u1", "t1").clear();
+      expect(raw()).toBeNull();
     });
 
     it("показывает другие поездки владельца по свежести, даже если у активной нет копии", async () => {

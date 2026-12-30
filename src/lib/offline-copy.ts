@@ -7,6 +7,8 @@ import { lookKey } from "./trip-look";
 const PREFIX = "tt_offline_";
 const USER_KEY = `${PREFIX}user`;
 const TICKET_PREFIX = PREFIX + "tickets_";
+const WALK_PREFIX = PREFIX + "walk_";
+export const walkDistanceKey = (user: string, trip: string) => WALK_PREFIX + JSON.stringify([user, trip]);
 const ticketKey = (user: string, trip: string) => TICKET_PREFIX + JSON.stringify([user, trip]);
 export const ticketChangeKey = (user: string, trip: string) => PREFIX + "ticket_change_" + JSON.stringify([user, trip]);
 
@@ -95,6 +97,7 @@ export function reviewTripCopies(user: string, trip: string) {
     add(copyKey("info", trip), "Справка");
     add(copyKey("checklist", trip), "Чек-лист");
     add(seenStopsKey(trip), "Сравнение маршрута");
+    add(walkDistanceKey(user, trip), "Личный километраж");
     return records;
   };
   const reviewed = items();
@@ -145,7 +148,20 @@ export function syncTicketTrips(user: string, rows: { id: string; members: { use
   let changed = false;
   try {
     const active = new Set(rows.map(row => ticketKey(user, row.id)));
+    const walks = new Set(rows.map(row => walkDistanceKey(user, row.id)));
+    const packs = new Set(rows.map(row => travelPackKey(row.id)));
     for (const key of Object.keys(s)) {
+      // Пропущенное событие WS не должно оставлять старый план в каталоге
+      // других поездок после подключения и полной сверки членства.
+      if (key.startsWith(travelPackKey("")) && !packs.has(key) && read<{userId: string}>(key)?.userId === user) {
+        s.removeItem(key);
+        changed = true;
+      }
+      // Прогулки очищаем и в случае, если допуск билетов уже исчез.
+      if (key.startsWith(WALK_PREFIX) && !walks.has(key)) {
+        s.removeItem(key);
+        changed = true;
+      }
       if (!key.startsWith(TICKET_PREFIX) || active.has(key)) continue;
       s.removeItem(key);
       s.removeItem(PREFIX + "ticket_change_" + key.slice(TICKET_PREFIX.length));
@@ -197,6 +213,7 @@ export function forgetOfflineTrip(tripId: string) {
     const cache = storage();
     if (owner && cache) {
       cache.removeItem(lookKey(owner, tripId));
+      cache.removeItem(walkDistanceKey(owner, tripId));
       const key = ticketKey(owner, tripId);
       if (cache.getItem(key)) {
         cache.removeItem(key);

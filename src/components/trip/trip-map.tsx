@@ -2,16 +2,19 @@
 
 // CSS Leaflet едет вместе с этим чанком (а не глобальным render-blocking <link> в layout)
 import "leaflet/dist/leaflet.css";
+import "./map/discovery.css";
 import { useLodgings, useRoute, useTrip, useCurrentTripId } from "@/hooks/use-trip";
 import { useAuth } from "@/hooks/use-auth";
 import { usePhotosGeo } from "@/hooks/trip/use-photos";
 import { useTripStore } from "@/lib/trip-store";
 import { CATEGORY_META, type Day, type Place, type Photo } from "@/lib/types";
 import { Marker, CircleMarker } from "react-leaflet";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   ArrowLeft,
   CheckCircle2,
+  Compass,
+  Route as RouteIcon,
   Footprints,
   ChevronDown,
   ChevronUp,
@@ -44,18 +47,40 @@ import { tripTouchesChina } from "@/lib/place-links";
 import { isChillCategory } from "@/lib/chill-categories";
 import { resolveCityCoords, decodeCustomKey } from "@/lib/city-coords";
 import { peekMapFocus, ackMapFocus, subscribeMapFocus } from "@/lib/map-bus";
-import { RouteThreads } from "./map/route-threads";
+import { useDayRoad } from "@/hooks/trip/use-day-road";
+import { MAX_WALK_POINTS } from "@/lib/walking-route";
+import { durationLabel } from "@/lib/walking-plan";
+import { DayFrame, RouteThreads } from "./map/route-threads";
 import { MapCanvas, type MapCanvasHandle } from "./map/canvas";
 import { makeIcon, makeLocateIcon, makeWalkIcon } from "./map/icons";
 import { PhotoPins } from "./map/photo-pins";
 import { EmptyHero } from "./empty-hero";
 import { useBackDismiss } from "@/hooks/use-back-dismiss";
-import { useBodyScrollLock } from "@/hooks/use-body-scroll-lock";
+import { useMapFullscreen } from "./map/use-map-fullscreen";
+import { useIdeas } from "@/hooks/trip/use-ideas";
+import { useExplore, type ExploreTarget } from "@/hooks/trip/use-explore";
+import { DistancePanel } from "./map/DistancePanel";
+import { ExploreLayer } from "./map/explore-layer";
+import { ExplorePanel } from "./map/ExplorePanel";
+import { ideaMapLink, mapPlaceCategory } from "@/lib/map-discovery";
+import type { MapLocation } from "@/lib/map-location";
 import { dayForMap } from "@/lib/map-location";
+import { useWalkingRoute } from "@/hooks/trip/use-walking-route";
+import { nightLodging, lodgingTouchesDay, toDateKey } from "@/lib/lodging";
+import { RoadPanel } from "./map/RoadPanel";
+import { RoadLayer } from "./map/road-layer";
+import { OfflineMapButton } from "./info/OfflineMapButton";
 import { WalkControls } from "./map/walk-controls";
 import { flatRoutePlaces } from "@/lib/route-threads";
-import { walkStart } from "@/lib/day-walk";
+import { walkStart, walkDistance } from "@/lib/day-walk";
 import { useMapTiles } from "./map/use-map-tiles";
+
+const compactView = "(max-height: 460px)";
+function onCompactChange(update: () => void) {
+  const view = window.matchMedia(compactView);
+  view.addEventListener("change", update);
+  return () => view.removeEventListener("change", update);
+}
 
 export default function TripMap({ active = true }: { active?: boolean }) {
   const tripId = useCurrentTripId();
@@ -101,7 +126,10 @@ export default function TripMap({ active = true }: { active?: boolean }) {
   const [layersOpen, setLayersOpen] = useState(false);
   const [autoTheme, setAutoTheme] = useState(true);
   const [manualLayer, setManualLayer] = useState<MapLayerKey>("voyager");
-  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [railHidden, setRailHidden] = useState(false);
+  const [compactOpen, setCompactOpen] = useState(false);
+  const compact = useSyncExternalStore(onCompactChange, () => matchMedia(compactView).matches, () => false);
+  const railCollapsed = compact ? !compactOpen : railHidden;
   // Идентификаторы переживают обновление порядка и отметки от других участников.
   const [walking, setWalking] = useState<{ dayId: string; placeId: string } | null>(null);
   const walkDays = useMemo(() => (days ?? []).filter(d => d.places.length > 0), [days]);
@@ -112,7 +140,41 @@ export default function TripMap({ active = true }: { active?: boolean }) {
   const [fullscreenPhoto, setFullscreenPhoto] = useState<Photo | null>(null);
   const [myLoc, setMyLoc] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
+  const [point, setPoint] = useState<MapLocation | null>(null);
+  const [restoreView, setRestoreView] = useState(true);
+  const [moved, setMoved] = useState<MapLocation | null>(null);
+  const [distanceOpen, setDistanceOpen] = useState(false);
+  const [recordingDay, setRecordingDay] = useState<number | null>(null);
+  const road = useWalkingRoute(tripId, active && !denied);
+  const roadDay = days?.find(d => d.id === road.plan?.day?.id);
+  const roadOpen = !!road.plan;
+  const targets = mapCityFilter ? walkDays.filter(day => day.cityKey === mapCityFilter) : walkDays;
+  const walkTarget = walkDay ?? targets.find(day => day.dayNumber === selectedDay)
+    ?? targets.find(day => day.dayNumber === route?.meta.currentDayNumber) ?? targets[0];
+  const dayRoad = useDayRoad(tripId, walkTarget,
+    active && !denied && !stale && !addMode && !point && !roadOpen && (!!walkDay || !filters.onlyPhotos),
+    route?.meta.localWalking === true, !!walkDay);
+  const explore = useExplore(point, tripId, active && !denied);
+  const { change: saveIdea } = useIdeas(tripId ?? "", false);
+  const screen = useMapFullscreen(active && !denied && !!days?.length);
+  const full = screen.full;
+  const pickPoint = (value: MapLocation | null, restore = true) => {
+    setRestoreView(restore);
+    setMoved(null);
+    setPoint(value);
+  };
+  const searchHere = (value: MapLocation | null | undefined) => {
+    if (!value) return;
+    pickPoint(value);
+    explore.searchAt(value);
+  };
+  const locateRequest = useRef(0);
+  if (!active || denied) {
+    if (locating) setLocating(false);
+    if (myLoc) setMyLoc(null);
+    if (distanceOpen) setDistanceOpen(false);
+  }
+  useEffect(() => () => { locateRequest.current++; }, [active, denied, tripId, session?.user?.id]);
   const { resolvedTheme } = useTheme();
   const canvasRef = useRef<MapCanvasHandle>(null);
   const preferred = autoTheme ? resolvedTheme === "dark" ? "dark" : "voyager" : manualLayer;
@@ -216,6 +278,11 @@ export default function TripMap({ active = true }: { active?: boolean }) {
       if (!req || !canvas) return;
       ackMapFocus(req);
       if (req.tripId && req.tripId !== tripId) return;
+      // Команда из плана имеет приоритет над прежним центром поиска.
+      pickPoint(null, false);
+      road.show(null);
+      setAddMode(false);
+      setDistanceOpen(false);
       if (req.dayId) {
         const day = days.find((d) => d.id === req.dayId);
         if (!day) return;
@@ -226,7 +293,6 @@ export default function TripMap({ active = true }: { active?: boolean }) {
           const place = points[walkStart(points)];
           setWalking({ dayId: day.id, placeId: place.id });
           setAddMode(false);
-          canvas.fitPoints(day.places);
           return;
         }
         setWalking(null);
@@ -251,7 +317,7 @@ export default function TripMap({ active = true }: { active?: boolean }) {
       unsub();
       document.removeEventListener("visibilitychange", deliver);
     };
-  }, [active, days, denied, tripId, allPlaces, filtered, filters, mapCityFilter, resetFilters, setSelectedDay, walkDay]);
+  }, [active, days, denied, tripId, allPlaces, filtered, filters, mapCityFilter, resetFilters, setSelectedDay, walkDay, road.show]);
 
   // Фото-метки — самая дорогая часть монтирования (каждая — маркер с <img>,
   // их может быть сотни). На первое открытие вкладки откладываем их до простоя:
@@ -268,30 +334,29 @@ export default function TripMap({ active = true }: { active?: boolean }) {
     return () => clearTimeout(t);
   }, [photosReady]);
 
-  const full = active && fullscreen && !denied && !!days?.length;
-  useBackDismiss(full, () => setFullscreen(false));
+  useBackDismiss(full, screen.close);
+  const exploring = active && !denied && !!point;
+  useBackDismiss(exploring, () => pickPoint(null));
+  useBackDismiss(exploring && explore.searching, explore.back);
+  useBackDismiss(exploring && !!explore.selected, explore.back);
+  const closeRoad = () => road.show(null);
+  useBackDismiss(roadOpen && active && !denied, closeRoad);
   useBackDismiss(active && !!fullscreenPhoto && !denied, () => setFullscreenPhoto(null));
-  useBodyScrollLock(full);
-  // Шапку и FAB прячем классом на body: обёртка вкладки от framer-motion
-  // создаёт stacking context, внутри которого любой z-index ниже шапки.
-  useEffect(() => {
-    if (!full) return;
-    document.body.classList.add("map-fs");
-    return () => document.body.classList.remove("map-fs");
-  }, [full]);
 
   useEffect(() => {
-    if (!active || (!full && !fullscreenPhoto && !addMode && !walkDay)) return;
+    if (!active || (!full && !fullscreenPhoto && !addMode && !walkDay && !point && !roadOpen)) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || layersOpen || filtersOpen || selectedPlace || addOpen) return;
+      if (e.key !== "Escape" || e.defaultPrevented || layersOpen || filtersOpen || selectedPlace || addOpen || distanceOpen) return;
       if (fullscreenPhoto) setFullscreenPhoto(null);
+      else if (roadOpen) road.show(null);
       else if (addMode) setAddMode(false);
-      else if (full) setFullscreen(false);
+      else if (point) { if (!explore.back()) pickPoint(null); }
+      else if (full) screen.close();
       else setWalking(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, full, fullscreenPhoto, layersOpen, filtersOpen, selectedPlace, addOpen, addMode, walkDay]);
+  }, [active, full, screen, point, explore, fullscreenPhoto, layersOpen, filtersOpen, selectedPlace, addOpen, addMode, walkDay, distanceOpen, roadOpen, road]);
 
   // Пустые состояния
   if (!tripId) {
@@ -348,10 +413,11 @@ export default function TripMap({ active = true }: { active?: boolean }) {
     if (!places.length) return;
     setWalking({ dayId: day.id, placeId: places[walkStart(places)].id });
     setSelectedDay(day.dayNumber);
-    canvasRef.current?.fitPoints(places);
   };
 
-  const walkTarget = walkDays.find(day => day.dayNumber === (selectedDay ?? route?.meta.currentDayNumber)) ?? walkDays[0];
+  const dayKey = walkDay ? toDateKey(walkDay.date) : "";
+  const lodging = walkDay && lodgings ? nightLodging(lodgings, dayKey) ?? lodgings.find(l => lodgingTouchesDay(l, dayKey)) : undefined;
+  const offlineButton = <OfflineMapButton active={active} tripId={tripId} userId={session?.user?.id} dayNumber={walkDay?.dayNumber ?? selectedDay} canEdit={canEdit} />;
   const openPlace = (place: Place) => {
     if (walkDay) setWalking({ dayId: place.dayId, placeId: place.id });
     setSelectedPlace(place);
@@ -392,15 +458,18 @@ export default function TripMap({ active = true }: { active?: boolean }) {
       toast.error("Геолокация недоступна на этом устройстве");
       return;
     }
+    const request = ++locateRequest.current;
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        if (request !== locateRequest.current) return;
         const p = { lat: pos.coords.latitude, lng: pos.coords.longitude };
         setMyLoc(p);
         setLocating(false);
         canvasRef.current?.focusOn(p, { zoomBoost: 15, duration: 0.9 });
       },
       () => {
+        if (request !== locateRequest.current) return;
         setLocating(false);
         toast.error("Не удалось определить местоположение", {
           description: "Проверьте, что браузеру разрешён доступ к геопозиции",
@@ -423,10 +492,30 @@ export default function TripMap({ active = true }: { active?: boolean }) {
     setAddMode(false);
   };
 
-  const visiblePlaces = !walkDay && filters.onlyPhotos ? [] : filtered;
+  const addIdea = (target: ExploreTarget) => {
+    if (!canEdit || saveIdea.isPending) return;
+    const name = target.name?.trim() || `Точка на карте · ${target.lat.toFixed(5)}, ${target.lng.toFixed(5)}`;
+    saveIdea.mutate({ text: name.slice(0, 200), url: ideaMapLink(target), comment: target.address?.slice(0, 1000) }, {
+      onSuccess: () => toast.success("Сохранено в идеях поездки", { description: "В маршруте можно выбрать день и добавить место." }),
+      onError: error => toast.error(error.message),
+    });
+  };
+  const addPlace = (target: ExploreTarget) => {
+    if (!canEdit) return;
+    const day = dayForMap(days ?? [], selectedDay, mapCityFilter);
+    setAddData({ ...target, category: mapPlaceCategory(target.category, target.group), dayId: day?.id });
+    setAddOpen(true);
+  };
+  const expandButton = (
+    <MapFab label={full ? "Свернуть карту" : "Во весь экран"} onClick={screen.toggle}>
+      {full ? <Minimize2 className="size-4.5" /> : <Maximize2 className="size-4.5" />}
+    </MapFab>
+  );
+
+  const visiblePlaces = roadOpen || (!walkDay && filters.onlyPhotos) ? [] : filtered;
   // Метки фото рисует PhotoPins: кластеры по экранной сетке и только то, что в кадре
   // (раньше — по <Marker> на каждое из до 1000 геофото, все сразу)
-  const showPhotoPins = !walkDay && filters.showPhotos && photosReady && !!geoPhotos?.length;
+  const showPhotoPins = !roadOpen && !walkDay && filters.showPhotos && photosReady && !!geoPhotos?.length;
 
   return (
     // Без animate-fade-up на корне: его animation-fill:both оставляет
@@ -434,9 +523,10 @@ export default function TripMap({ active = true }: { active?: boolean }) {
     <div className="-mx-3 sm:mx-0">
       {/* Карта-герой: почти весь экран, управление плавает поверх */}
       <div
+        data-map-active={active}
         className={cn(
-          "overflow-hidden transition-shadow",
-          fullscreen
+          "trip-map-surface overflow-hidden transition-shadow",
+          full
             ? "fixed inset-0 z-[130] rounded-none border-0 bg-background"
             : cn(
                 "relative rounded-3xl border shadow-lg h-[calc(100dvh-16.5rem)] min-h-[448px] sm:min-h-[550px] sm:h-[calc(100dvh-14rem)] sm:max-h-[720px]",
@@ -452,9 +542,17 @@ export default function TripMap({ active = true }: { active?: boolean }) {
           fullscreen={full}
           active={active}
         >
+          <ExploreLayer restoreView={restoreView} enabled={active && !roadOpen && !walkDay && !addMode && !denied}
+            point={point} places={explore.points} selected={explore.selected} searching={explore.searching}
+            radius={explore.radius} onPoint={pickPoint} onMove={setMoved} onSelect={place => {
+              setMoved(null);
+              explore.select(place);
+            }} />
           {/* Нити маршрута по дням */}
-          {(walkDay || !filters.onlyPhotos) && (
-            <RouteThreads places={filtered} currentDayNumber={route?.meta.currentDayNumber} />
+          {roadOpen && <RoadLayer road={road} active={active} />}
+          {walkDay && <DayFrame key={walkDay.id} road={dayRoad} active={active && !roadOpen} />}
+          {walkTarget && !roadOpen && (walkDay || !filters.onlyPhotos) && (
+            <RouteThreads places={filtered} day={walkTarget} road={dayRoad} index={walkDay ? walkIndex : undefined} />
           )}
 
           {/* Места */}
@@ -472,7 +570,7 @@ export default function TripMap({ active = true }: { active?: boolean }) {
           ))}
 
           {/* Жильё с точкой на карте. Перенесённые из маршрута отели уже стоят метками мест */}
-          {!walkDay && !filters.onlyPhotos &&
+          {!roadOpen && !walkDay && !filters.onlyPhotos &&
             lodgingPins.map((l) => (
               <Marker
                 key={`lodging-${l.id}`}
@@ -499,8 +597,52 @@ export default function TripMap({ active = true }: { active?: boolean }) {
           {showPhotoPins && <PhotoPins photos={geoPhotos!} onOpenFullscreen={setFullscreenPhoto} />}
         </MapCanvas>
 
-        {walkDay && (
-          <WalkControls days={walkDays} day={walkDay} places={walkPlaces} index={walkIndex} fullscreen={fullscreen}
+        {roadOpen && <>
+          <RoadPanel road={road} active={active} tripId={tripId} userId={session?.user?.id} day={roadDay}
+            fullscreen={full} onClose={closeRoad} canEdit={canEdit} />
+          <div className="absolute right-2 top-2 z-[640] flex gap-1">
+            {recordingDay != null && <button type="button" className="min-h-11 rounded-full bg-card px-3 text-xs font-semibold shadow" onClick={() => setDistanceOpen(true)}>
+              GPS · день {recordingDay}
+            </button>}
+            {tiles.failed && <button className="rounded-full bg-card px-3 text-xs shadow" onClick={tiles.retry}>Вернуть карту</button>}
+            {expandButton}
+          </div>
+        </>}
+        {point && <div className={roadOpen ? "invisible" : "contents"} inert={roadOpen}>
+          <ExplorePanel explore={explore} point={point} canEdit={canEdit}
+            onWalk={target => road.show({day:walkTarget, destination:{...target, name:target.name || "Метка"},
+              origin:target.name ? {...point, name:"Выбранная точка"} : undefined, nearby:true})}
+            onClose={() => pickPoint(null)} onAddIdea={addIdea} onAddPlace={addPlace} fullscreen={full} />
+          <div className="map-tools-top absolute right-2 top-2 z-[640] flex items-center gap-2">
+            {moved && <button type="button" onClick={() => searchHere(moved)}
+              className="min-h-11 rounded-full border bg-card px-4 text-sm font-semibold shadow-md hover:bg-accent">
+              Искать здесь
+            </button>}
+            {expandButton}
+          </div>
+          {full && <span className="absolute bottom-1 right-2 z-[600] hidden rounded bg-card/95 px-2 text-[10px] md:block">{MAP_CREDIT}</span>}
+        </div>}
+
+        {!addMode && !roadOpen && <>
+          {!walkDay && !point && <div className="map-explore-actions absolute left-2 top-[3.75rem] z-[601] flex flex-wrap gap-1.5">
+            <button type="button" onClick={() => searchHere(canvasRef.current?.getCenter())}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-full border bg-card px-3 text-xs font-semibold shadow-md hover:bg-accent">
+              <Compass className="size-4 text-primary" aria-hidden />Что рядом
+            </button>
+            {recordingDay == null && <button type="button" onClick={() => setDistanceOpen(true)}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-full border bg-card px-3 text-xs font-semibold shadow-md hover:bg-accent">
+              <RouteIcon className="size-4 text-primary" aria-hidden />Километраж
+            </button>}
+          </div>}
+          {recordingDay != null && <button type="button" onClick={() => setDistanceOpen(true)}
+            className={cn("absolute z-[651] flex min-h-11 items-center gap-1.5 rounded-full border bg-card px-3 text-xs font-semibold shadow-md",
+              point ? "left-2 top-2 md:left-[24rem]" : walkDay ? "left-2 top-[4.5rem]" : "left-[8rem] top-[3.75rem]")}>
+            <span className="size-2 rounded-full bg-emerald-500" />GPS · день {recordingDay}
+          </button>}
+        </>}
+
+        {walkDay && !roadOpen && (
+          <WalkControls road={dayRoad} canEdit={canEdit} home={lodging} offline={offlineButton} onRoad={road.show} days={walkDays} day={walkDay} places={walkPlaces} index={walkIndex} fullscreen={full}
             onDay={walkThrough} onPlace={walkTo} onDetails={openPlace} onExit={() => {
               setWalking(null);
               canvasRef.current?.fitPoints(mapCityFilter && cityFocus?.pts.length ? cityFocus.pts : allPlaces.map(x => x.place));
@@ -508,7 +650,7 @@ export default function TripMap({ active = true }: { active?: boolean }) {
         )}
 
         {/* Верхняя плавающая строка: города + фильтры */}
-        {!addMode && !walkDay && (
+        {!roadOpen && !point && !addMode && !walkDay && (
           <div className="absolute top-2 inset-x-2 z-[600] flex items-start gap-1.5 pointer-events-none">
             <div className="chip-rail no-scrollbar flex-1 min-w-0 py-0.5 pointer-events-auto">
               {(cities.length > 1 || (mapCityFilter && cities[0]?.cityKey !== mapCityFilter)) && <CityChip active={mapCityFilter === null} onClick={fitAll}>
@@ -544,8 +686,8 @@ export default function TripMap({ active = true }: { active?: boolean }) {
           </div>
         )}
 
-        {(tiles.failed || stale) && (
-          <div role="status" className={cn("absolute left-2 right-16 z-[602] flex max-w-sm items-center justify-between gap-2 rounded-xl border bg-card px-3 text-xs shadow", addMode ? "top-2" : "top-[3.75rem]")}>
+        {!roadOpen && !point && (tiles.failed || stale) && (
+          <div role="status" className={cn("absolute left-2 right-16 z-[602] flex max-w-sm items-center justify-between gap-2 rounded-xl border bg-card px-3 text-xs shadow", addMode ? "top-2" : walkDay ? "top-[3.75rem]" : "top-[6.9rem]")}>
             <p className="py-2">{stale ? "Данные не обновились. Изменения временно недоступны." :
               walkDay ? "Карта не загрузилась. Листайте места стрелками." :
               "Карта не загрузилась. Список мест и поиск по адресу доступны."}</p>
@@ -554,8 +696,8 @@ export default function TripMap({ active = true }: { active?: boolean }) {
         )}
 
         {/* Правая колонка: зум / слои / геолокация / полный экран / весь маршрут / добавить */}
-        {!addMode && (
-          <div className="absolute right-2 top-[3.75rem] z-[600] flex flex-col gap-1.5">
+        {!roadOpen && !point && !addMode && (
+          <div className="map-tool-stack absolute right-2 top-[3.75rem] z-[600] flex flex-col gap-1.5">
             <MapFab label="Приблизить" onClick={() => zoomBy(1)} desktopOnly>
               <ZoomIn className="size-4.5" />
             </MapFab>
@@ -568,12 +710,7 @@ export default function TripMap({ active = true }: { active?: boolean }) {
             <MapFab label="Где я" onClick={locate} busy={locating}>
               {locating ? <Loader2 className="size-4.5 animate-spin" /> : <LocateFixed className={cn("size-4.5", myLoc && "text-blue-500")} />}
             </MapFab>
-            <MapFab
-              label={fullscreen ? "Свернуть карту" : "Во весь экран"}
-              onClick={() => setFullscreen((v) => !v)}
-            >
-              {fullscreen ? <Minimize2 className="size-4.5" /> : <Maximize2 className="size-4.5" />}
-            </MapFab>
+            {expandButton}
             {!walkDay && <MapFab label="Показать весь маршрут" onClick={fitAll}>
               <Scan className="size-4.5" />
             </MapFab>}
@@ -600,6 +737,7 @@ export default function TripMap({ active = true }: { active?: boolean }) {
             {!tiles.failed && <div className="absolute top-[3.75rem] left-1/2 -translate-x-1/2 z-[600] bg-card/90 text-foreground text-xs font-medium px-3 py-2 rounded-full shadow-lg border border-border whitespace-nowrap">
               Перетащите карту — точка в прицеле
             </div>}
+            {full && <span className="absolute bottom-16 right-3 z-[600] rounded bg-card/95 px-2 text-[10px]">{MAP_CREDIT}</span>}
             <div className="absolute bottom-3 inset-x-3 z-[650] flex gap-2">
               <button
                 type="button"
@@ -622,18 +760,27 @@ export default function TripMap({ active = true }: { active?: boolean }) {
         )}
 
         {/* Рельса мест внизу */}
-        {!addMode && !walkDay && (
+        {!roadOpen && !point && !addMode && !walkDay && (
           <div className="absolute bottom-2 left-2 right-2 z-[600] rounded-2xl bg-card/90 border border-border shadow-lg overflow-hidden">
             <div className="flex items-center">
-            {walkTarget && !filters.onlyPhotos && !fullscreen && (
+            {walkTarget && !filters.onlyPhotos && (
               <button type="button" onClick={() => walkThrough(walkTarget)}
+                aria-label={`Прогулка · день ${walkTarget.dayNumber}`}
+                aria-describedby={dayRoad.legs.length ? "day-road-preview" : undefined}
                 className="min-h-11 inline-flex items-center gap-1 pl-3 pr-1 text-xs font-semibold text-primary shrink-0">
-                <Footprints className="size-4" aria-hidden />Прогулка · день {walkTarget.dayNumber}
+                <Footprints className="size-4" aria-hidden />
+                <span className="text-left">Прогулка · день {walkTarget.dayNumber}
+                  {dayRoad.legs.length > 0 && <span id="day-road-preview" className="block text-[10px] font-medium text-muted-foreground">
+                    {dayRoad.complete
+                      ? walkDistance(dayRoad.meters) + " · " + durationLabel(Math.ceil(dayRoad.seconds / 60)) + " · Valhalla"
+                      : dayRoad.count ? "Часть пути · Valhalla" : dayRoad.retry ? "Путь не найден" : "По улицам · Valhalla"}
+                  </span>}
+                </span>
               </button>
             )}
             <button
               type="button"
-              onClick={() => setRailCollapsed((v) => !v)}
+              onClick={() => compact ? setCompactOpen(!compactOpen) : setRailHidden(!railHidden)}
               aria-expanded={!railCollapsed}
               className="flex-1 flex items-center gap-2 px-3 min-h-11 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
             >
@@ -646,11 +793,12 @@ export default function TripMap({ active = true }: { active?: boolean }) {
               </span>
               <span className="ml-auto flex items-center gap-2">
                 {/* Строка под картой в полном экране не видна, а подпись источников нужна всегда */}
-                {fullscreen && <span className="text-[10px] font-normal opacity-70">{MAP_CREDIT}</span>}
+                {full && <span className="hidden text-[10px] font-normal opacity-70 sm:inline">{MAP_CREDIT}</span>}
                 {railCollapsed ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
               </span>
             </button>
             </div>
+            {full && <div className="px-3 pb-1 text-right text-[10px] text-muted-foreground sm:hidden">{MAP_CREDIT}</div>}
             {!railCollapsed && visiblePlaces.length > 0 && (
               <div className="flex gap-1.5 overflow-x-auto no-scrollbar px-2 pb-2">
                 {visiblePlaces.map(({ place, day }) => {
@@ -687,7 +835,7 @@ export default function TripMap({ active = true }: { active?: boolean }) {
         )}
 
         {/* Пусто после фильтров */}
-        {!addMode && !walkDay && !filters.onlyPhotos && filtered.length === 0 && allPlaces.length > 0 && (
+        {!roadOpen && !point && !addMode && !walkDay && !filters.onlyPhotos && filtered.length === 0 && allPlaces.length > 0 && (
           <div className="absolute inset-0 z-[560] grid place-items-center pointer-events-none px-6">
             <div className="pointer-events-auto rounded-2xl bg-card/95 border border-border shadow-xl px-4 py-4 text-center max-w-[250px]">
               <div className="text-2xl">🔍</div>
@@ -723,6 +871,7 @@ export default function TripMap({ active = true }: { active?: boolean }) {
         }} className="inline-flex min-h-11 items-center gap-1 rounded-xl bg-secondary px-3 text-sm font-medium text-foreground">
           <ArrowLeft className="size-4" aria-hidden />{currentDay ? `К дню ${currentDay.dayNumber}` : "К маршруту"}
         </button>
+        {!walkDay && !roadOpen && offlineButton}
         {tiles.fallback && !tiles.failed && <button className="min-h-11 text-xs" type="button" onClick={tiles.retry}>Запасной слой · Вернуть</button>}
         {allPlaces.length > 0 && (
           <span>
@@ -737,10 +886,19 @@ export default function TripMap({ active = true }: { active?: boolean }) {
         <span className="ml-auto opacity-70">{MAP_CREDIT}</span>
       </div>
 
+      <DistancePanel onBuildDay={day => {
+        const places = flatRoutePlaces([day]);
+        if (places.length > MAX_WALK_POINTS) walkThrough(day);
+        else if (places.length > 1) road.show({day, destination:places[places.length-1], allDay:true});
+      }} active={active && !denied} open={active && distanceOpen} onOpenChange={setDistanceOpen}
+        userId={session?.user?.id} tripId={tripId} days={days ?? []} selectedDay={selectedDay}
+        currentDay={route?.meta.currentDayNumber} onPosition={setMyLoc} onRecordingChange={setRecordingDay} />
+
       <AddPlaceSheet open={active && addOpen} onOpenChange={setAddOpen} initial={addData} onCreated={(place) => {
         const day = days?.find((d) => d.id === place.dayId);
         if (day) setSelectedDay(day.dayNumber);
         if (filters.onlyPhotos || filters.onlyChill || (mapCityFilter && mapCityFilter !== day?.cityKey)) resetFilters();
+        pickPoint(null, false);
         canvasRef.current?.focusOn(place);
       }} />
 

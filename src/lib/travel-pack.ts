@@ -1,6 +1,7 @@
 import {
-  forgetOfflineTrip, notifyOfflineChange, offlineGeneration, readOfflineUser, travelPackKey,
+  forgetOfflineTrip, notifyOfflineChange, offlineGeneration, readOfflineUser, ticketGrant, travelPackKey,
 } from "./offline-copy";
+import { matchWalk, projectWalk, readWalks, updateWalks, type DayWalk, type OfflineWalk } from "./offline-walk";
 import { timeSortRank } from "./time-of-day";
 import { validLocation } from "./map-location";
 import { resolveCityCoords } from "./city-coords";
@@ -65,7 +66,9 @@ function project(days: unknown, stays: unknown, phrases: unknown) {
 
 export { project as projectTravelPack };
 
-export type TravelPack = ReturnType<typeof project> & { saved: string; title: string; canEdit: boolean; currency: string };
+export type TravelPack = ReturnType<typeof project> & {
+  saved: string; title: string; canEdit: boolean; currency: string; walks?: OfflineWalk[];
+};
 
 // Сутки с момента сохранения, независимо от местной полуночи и перехода на летнее время.
 export function travelPackReviewAt(saved: string) {
@@ -141,7 +144,13 @@ export function parseTravelPack(raw: string | null, tripId: string, userId: stri
   try {
     const row = JSON.parse(raw);
     if (row.userId !== userId || row.tripId !== tripId) return null;
-    return { canEdit: row.canEdit === true, currency: text(row.currency), saved: date(row.saved), title: text(row.title), ...project(row.days, row.stays, row.phrases) };
+    const data = project(row.days, row.stays, row.phrases);
+    // У старых и мобильных копий без пеших путей прежняя форма объекта.
+    const walks = readWalks(row.walks, data.days);
+    return {
+      canEdit: row.canEdit === true, currency: text(row.currency), saved: date(row.saved), title: text(row.title),
+      ...data, ...(walks.length ? { walks } : {}),
+    };
   } catch {
     return null;
   }
@@ -169,10 +178,12 @@ export function otherSavedTrips(userId: string, activeTripId: string): SavedTrip
   return trips.sort((a, b) => Date.parse(b.saved) - Date.parse(a.saved));
 }
 
-export async function saveTravelPack(tripId: string, userId: string, signal: AbortSignal, canEdit = false) {
+export async function saveTravelPack(tripId: string, userId: string, signal: AbortSignal, canEdit = false, walk?: DayWalk | null) {
   const started = offlineGeneration();
+  const previous = travelPackSource(tripId, userId);
+  const grant = ticketGrant(userId, tripId);
   const valid = () => userId && tripId && !signal.aborted && started === offlineGeneration()
-    && readOfflineUser<{ id: string }>()?.id === userId;
+    && readOfflineUser<{ id: string }>()?.id === userId && grant === ticketGrant(userId, tripId);
   if (!valid()) throw new Error("Проверьте доступ к хранилищу и войдите снова");
 
   const requests = ["route", "lodgings", "phrases"].map(async path => {
@@ -191,11 +202,39 @@ export async function saveTravelPack(tripId: string, userId: string, signal: Abo
     userId, tripId, canEdit, currency: text(route.meta.currency), saved: new Date().toISOString(), title: text(route.meta.title),
     ...project(route.days, stays, phrases),
   };
-  if (!valid()) throw new Error("Проверьте доступ к поездке");
-  try {
-    localStorage.setItem(travelPackKey(tripId), JSON.stringify(pack));
-  } catch {
-    throw new Error("Проверьте свободное место и доступ к хранилищу");
+  const check = () => {
+    if (!valid()) throw new Error("Проверьте доступ к поездке");
+    // В другом окне могли обновить или очистить эту же копию.
+    if (previous !== travelPackSource(tripId, userId)) throw new Error("Копия изменилась в другой вкладке. Попробуйте ещё раз.");
+  };
+  check();
+  let addition: OfflineWalk | undefined;
+  if (walk) {
+    const day = matchWalk(pack.days, walk);
+    if (!day) throw new Error("План дня изменился. Обновите маршрут и постройте путь ещё раз.");
+    // Отказ картографического слоя не блокирует загрузку адресов и схемы.
+    // Код отрисовки нужен только при явном сохранении дневного пути.
+    const image = await import("./offline-streets")
+      .then(module => module.renderOfflineStreets(walk.route, walk.points, signal))
+      .catch(() => null);
+    check();
+    addition = projectWalk(day, walk, pack.saved, image);
+  }
+  const walks = parseTravelPack(previous, tripId, userId)?.walks ?? [];
+  function write(w: OfflineWalk | undefined) {
+    const kept = updateWalks(walks, pack.days, w);
+    try {
+      localStorage.setItem(travelPackKey(tripId), JSON.stringify(kept.length ? { ...pack, walks: kept } : pack));
+    } catch {
+      throw new Error("Проверьте свободное место и доступ к хранилищу");
+    }
+  }
+  try { write(addition); } catch (error) {
+    if (!addition?.image) throw error;
+    // Нельзя жертвовать уже сохранёнными днями ради одной картинки.
+    addition = { ...addition, image: undefined };
+    write(addition);
   }
   notifyOfflineChange();
+  return addition;
 }

@@ -381,23 +381,12 @@
   50% { box-shadow: 0 4px 12px rgba(0,0,0,0.35), 0 0 0 12px rgba(245, 158, 11, 0); }
 }
 
-/* Нити маршрута: у сегодняшнего дня пунктир «бежит» вперёд.
-   Класс на path через pathOptions.className не применяется (setStyle после
-   инициализации), поэтому сегодняшний день живёт в отдельной панели. */
-.leaflet-pane-route-today path[stroke-dasharray] {
-  animation: dash-march 1.5s linear infinite;
-}
-@keyframes dash-march {
-  to { stroke-dashoffset: -14; } /* 5+9 из dashArray — ровно один период */
-}
-
 /* Пока карту тащат (класс вешает слушатель movestart в trip-map.tsx),
    «постоянные» анимации замирают: их repaint каждый кадр складывается
    с перерисовкой тайлов и даёт лаги перетаскивания на телефонах.
-   play-state, а не animation:none — без прыжка пунктира в начало. */
+   play-state, а не animation:none — без перезапуска при каждом жесте. */
 .leaflet-container.map-anim-paused .trip-pin-current .trip-pin-pin,
-.leaflet-container.map-anim-paused .locate-dot-core,
-.leaflet-container.map-anim-paused .leaflet-pane-route-today path[stroke-dasharray] {
+.leaflet-container.map-anim-paused .locate-dot-core {
   animation-play-state: paused !important;
 }
 
@@ -486,7 +475,6 @@ body.chat-dock main {
 
 /* Уважение к reduced motion */
 @media (prefers-reduced-motion: reduce) {
-  .leaflet-pane-route-today path[stroke-dasharray],
   .locate-dot-core,
   .trip-pin-current .trip-pin-pin {
     animation: none;

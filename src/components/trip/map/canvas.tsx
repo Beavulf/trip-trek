@@ -11,6 +11,7 @@ import {
   forwardRef,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useImperativeHandle,
   useRef,
   useState,
@@ -192,18 +193,21 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     },
   }), []);
 
-  // Полноэкранный режим: Leaflet не знает, что контейнер изменился —
-  // пересчитываем размер после css-перехода, иначе тайлы не дорастянутся.
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!active || !map) return;
-    const t1 = setTimeout(() => map.invalidateSize(), 80);
-    const t2 = setTimeout(() => map.invalidateSize(), 420);
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
+  // Вращение устройства, панели браузера и fullscreen меняют размер
+  // контейнера в разные моменты. Пересчитываем реальную область до отрисовки.
+  useLayoutEffect(() => {
+    if (!active || !instance) return;
+    const element = instance.getContainer();
+    const resize = () => {
+      if (element.clientWidth && element.clientHeight) {
+        instance.invalidateSize({ animate: false, debounceMoveend: true });
+      }
     };
-  }, [fullscreen, active]);
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [fullscreen, active, instance]);
 
   return (
     <MapContainer
@@ -212,6 +216,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
       zoom={zoom}
       scrollWheelZoom={false}
       zoomControl={false}
+      maxZoom={19}
       // Штатная плашка Leaflet наезжала на рейку мест. Источники подписаны
       // в trip-map.tsx (MAP_CREDIT): без подписи OSM и Esri подложку использовать нельзя
       attributionControl={false}
@@ -222,8 +227,20 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
         url={TILE_LAYERS[layer].url}
         keepBuffer={4}
         eventHandlers={tiles.handlers}
+        maxZoom={19}
         maxNativeZoom={layer === "light" || layer === "dark" ? 16 : 19}
       />
+      {/* Базовый серый слой Esri не содержит ни названий улиц, ни городов.
+          Сбой подписей не должен переключать уже загруженную подложку. */}
+      {(layer === "dark" || layer === "light") && <TileLayer
+        key={layer + "-labels"}
+        url={TILE_LAYERS[layer].url.replace("_Base/", "_Reference/")}
+        keepBuffer={2}
+        updateWhenIdle
+        maxNativeZoom={16}
+        maxZoom={19}
+        zIndex={2}
+      />}
       {children}
     </MapContainer>
   );

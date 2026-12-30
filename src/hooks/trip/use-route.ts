@@ -9,6 +9,7 @@ import { calculateCurrentDayNumber } from "@/lib/trip-days";
 import { useCurrentTripId } from "./trip-id";
 
 export interface RouteMeta {
+  localWalking?: boolean;
   title: string;
   destination: string;
   currency: string;

@@ -28,6 +28,102 @@ async function register(page, name) {
   await page.waitForURL((u) => u.pathname === "/");
 }
 
+async function checkNearby(owner, tripId, dayId) {
+  for (const [name, lat, lng] of [["Сад", 38.694, -9.211], ["Музей", 38.696, -9.208]]) {
+    const saved = await owner.request.post("/api/places", {data: {
+      tripId, dayId, name, lat, lng, category: "sight", timeOfDay: "evening",
+    }});
+    assert(saved.ok());
+  }
+  const page = await newPage({
+    storageState: { cookies: await owner.context().cookies(), origins: [] },
+    hasTouch: true, isMobile: true,
+  });
+  // Сеть за пределами стенда отключена. Подставляем тайл, результаты поиска и отказ маршрутизатора,
+  // сохранение в идеи проверяем через настоящую БД этой поездки.
+  await page.route(/^https:\/\/(?:tile\.openstreetmap\.org|server\.arcgisonline\.com)\//, route =>
+    route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"/>' }));
+  let queries = 0, paths = 0;
+  // Один ответ на три остановки. У каждого участка есть поворот.
+  await page.route("**/api/walking-route", route => {
+    paths++;
+    const {points} = route.request().postDataJSON();
+    assert.equal(points.length, 3);
+    for (const point of points) assert.deepEqual(Object.keys(point).sort(), ["lat","lng"]);
+    return route.fulfill({ json: {
+      source: "Test", meters: 880, seconds: 669, steps: [],
+      legs: [{startIndex:0,endIndex:2,meters:480,seconds:360},{startIndex:2,endIndex:4,meters:400,seconds:309}],
+      path: [points[0],{lat:38.692,lng:-9.211},points[1],{lat:38.696,lng:-9.211},points[2]],
+    }});
+  });
+  await page.route("**/api/nearby?*", route => {
+    queries++;
+    const params = new URL(route.request().url()).searchParams;
+    assert.equal(params.get("scope"), "map");
+    return route.fulfill({ json: {
+      source: "OpenStreetMap", stale: false, partial: false,
+      places: [{
+        id: "way/123", group: "food", category: "cafe", label: "Кафе", emoji: "☕",
+        name: "Кофейня у башни", localName: "Café de Belém", distance: 45,
+        lat: 38.6926, lng: -9.2152,
+        entrance: { lat: 38.6925, lng: -9.2151 }, address: "Rua 1",
+        website: null, openingHours: null, cuisine: null, sourceUrl: "https://www.openstreetmap.org/way/123",
+      }],
+    } });
+  });
+  await page.goto("/");
+  await page.locator('[data-tab="map"]').first().click();
+  const tap = name => page.getByRole("button", { name, exact: true }).tap();
+  await tap("Во весь экран");
+  const map = page.locator(".trip-map-surface .leaflet-container");
+  await map.waitFor();
+  assert.equal((await map.boundingBox()).height, 844);
+  assert.equal(queries, 0);
+  await tap("Прогулка · день 1");
+  await page.waitForFunction(() => document.querySelectorAll("path.day-road").length === 2);
+  assert.equal(paths, 1);
+  await tap("Следующее место");
+  await page.locator("[data-day-route]").getByText(/От предыдущего места · 480 м/).waitFor();
+  await tap("Весь день");
+  await page.locator("path.walking-line").waitFor({state:"attached"});
+  await tap("Закрыть пеший маршрут");
+  await tap("Завершить прогулку");
+  await page.waitForFunction(() => document.querySelectorAll("path.day-road").length === 2);
+  assert.equal(paths, 1);
+  await tap("Что рядом");
+  const panel = page.locator("[data-explore-panel]");
+  await panel.getByText("Кофейня у башни", { exact: true }).tap();
+  await page.locator(".explore-poi.is-active").waitFor();
+  const review = new URL(await panel.getByRole("link", { name: /Фото и отзывы/ }).getAttribute("href"));
+  assert.equal(review.hostname, "www.google.com");
+  assert.equal(review.searchParams.get("query"), "Café de Belém Rua 1");
+  const unavailable = "Не удалось найти безопасный проход.";
+  await page.route("**/api/walking-route", route => route.fulfill({ status: 422, json: {error: unavailable} }));
+  await tap("Пешком");
+  await tap("Построить");
+  await page.locator("[data-road-panel]").getByRole("status").filter({hasText: unavailable}).waitFor();
+  assert.equal(await page.locator(".walking-line").count(), 0);
+  await tap("Закрыть пеший маршрут");
+  const saved = page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/api/ideas"));
+  await tap("В идеи");
+  assert.equal((await saved).status(), 201);
+  const ideas = await (await page.request.get("/api/ideas?tripId=" + tripId)).json();
+  const idea = ideas.find(item => item.text === "Кофейня у башни");
+  assert.equal(new URL(idea.url).searchParams.get("mlat"), "38.692500");
+  assert.equal(new URL(idea.url).searchParams.get("mlon"), "-9.215100");
+  await tap("К списку мест");
+  await tap("Закрыть поиск рядом");
+  await tap("Что рядом");
+  await panel.getByText("Кофейня у башни", { exact: true }).waitFor();
+  assert.equal(queries, 1);
+  await tap("Закрыть поиск рядом");
+  await tap("Свернуть карту");
+  await tap("Километраж");
+  await page.getByText("По плану", { exact: true }).first().waitFor();
+  await page.context().close();
+  console.log("Проверены полноэкранная карта, дорога дня, поиск, отзывы, отказ маршрутизатора, кэш, километраж и идея с координатами входа.");
+}
+
 async function checkAndroidDownload(page, section, release) {
   const card = page.locator(`[data-android="${section}"]`);
   const link = card.getByRole("link", { name: /Скачать для Android/ });
@@ -283,6 +379,7 @@ try {
   assert((await update.innerText()).includes("next-preview"));
   assert.equal(await native.locator("#auth-email").inputValue(), "demo@example.test");
   console.log("Проверены версия и скачивание Android APK со входа, лендинга и из профиля.");
+  await checkNearby(owner, trip.id, days[0].id);
   assert.deepEqual(errors, []);
   console.log("Проверены вход, создание поездки, черновик, приглашение, обновление второго клиента, поиск, панели, копия поездки и повторная отправка траты после потери связи.");
 } finally {

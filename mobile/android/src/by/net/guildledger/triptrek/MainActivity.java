@@ -24,6 +24,7 @@ public final class MainActivity extends Activity {
     private PhotoPicker picker;
     private SharedIdea sharedIdea;
     private ForegroundLocation location;
+    private WalkBridge walk;
     private boolean resumed;
     private LinearLayout shell, toolbar;
     private TextView error;
@@ -128,6 +129,7 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33)
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::back);
         location = new ForegroundLocation(this, this::fullRoot);
+        walk = new WalkBridge(this, web, this::fullRoot);
         sharedIdea = new SharedIdea(this, web, this::fullRoot);
         setup();
         local();
@@ -153,7 +155,7 @@ public final class MainActivity extends Activity {
         s.setSupportZoom(true);
         s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
-        s.setUserAgentString(s.getUserAgentString() + " TripTrekNative/1 TripTrekAndroid/" + BuildConfig.VERSION_CODE);
+        s.setUserAgentString(s.getUserAgentString() + " TripTrekNative/1 TripTrekWalk/1 TripTrekAndroid/" + BuildConfig.VERSION_CODE);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         web.setWebChromeClient(new WebChromeClient() {
             @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
@@ -181,6 +183,7 @@ public final class MainActivity extends Activity {
                 return null;
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest req) {
+                if (walk.intercept(req)) return true;
                 if (!req.isForMainFrame()) return false;
                 Uri uri = req.getUrl();
                 if (showingFull && home(uri.toString())) { local(); return true; }
@@ -208,6 +211,7 @@ public final class MainActivity extends Activity {
                 return true;
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                walk.close();
                 picker.cancel();
                 location.cancel();
                 failed=false;
@@ -217,6 +221,11 @@ public final class MainActivity extends Activity {
                 palette();
                 toolbar.setVisibility(showingFull ? View.VISIBLE : View.GONE);
                 if (showingFull || !reported) progress.setVisibility(View.VISIBLE);
+            }
+            @Override public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                // Переход на профиль и выход могут обойти onPageStarted внутри SPA.
+                Uri page = url == null ? null : Uri.parse(url);
+                if (!trusted(page) || !"/".equals(page.getEncodedPath())) walk.close();
             }
             @Override public void onPageFinished(WebView view,String url) {
                 if (HOME.equals(url)) view.clearHistory();
@@ -242,6 +251,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void onReceivedError(WebView view,WebResourceRequest req, WebResourceError why) {
                 if (!req.isForMainFrame()) return;
+                walk.close();
                 failed=true;
                 error.setVisibility(View.VISIBLE);
                 toolbar.setVisibility(View.VISIBLE);
@@ -267,6 +277,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void local() {
+        walk.close();
         picker.cancel();
         sharedIdea.clear();
         location.cancel();
@@ -293,12 +304,14 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code, permissions, grants);
         location.result(code, grants);
+        walk.result(code, grants);
     }
     @Override protected void onResume() {
         super.onResume();
         resumed=true;
         if(web!=null) web.onResume();
         location.resume();
+        walk.resume();
     }
     @Override protected void onPause() {
         resumed=false;
@@ -307,6 +320,7 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
     @Override protected void onDestroy() {
+        walk.close();
         location.cancel();
         sharedIdea.clear();
         picker.cancel();

@@ -1,0 +1,76 @@
+# Опциональное дополнение. См. docs/walking-route.md.
+# Граф собирается отдельно на машине подготовки из регионального .osm.pbf.
+x-valhalla: &valhalla
+  image: ghcr.io/valhalla/valhalla:3.9.3@sha256:cf618ccafdead96829282acc81a70aa00947c2f28ddcf118f0194acf2fbc7e9d
+  user: "10001:10001"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m
+  pids_limit: 96
+  cpus: 1.0
+
+services:
+  app:
+    environment:
+      VALHALLA_URL: http://valhalla:8002/route
+    networks:
+      - walking
+
+  valhalla:
+    <<: *valhalla
+    networks:
+      - walking
+    mem_limit: 1g
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ${WALK_GRAPH_DIR:?set WALK_GRAPH_DIR}
+        target: /graph
+        read_only: true
+        bind:
+          create_host_path: false
+    entrypoint: ["valhalla_service", "/graph/valhalla.json", "1"]
+    # Сервис видит координаты. Не накапливаем журнал его HTTP-запросов.
+    logging:
+      driver: "none"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "3", "-o", "/dev/null", "http://127.0.0.1:8002/status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  walking-build:
+    <<: *valhalla
+    profiles: [prepare]
+    network_mode: none
+    mem_limit: 3g
+    working_dir: /graph
+    volumes:
+      - type: bind
+        source: ${WALK_GRAPH_DIR:?set WALK_GRAPH_DIR}
+        target: /graph
+        bind:
+          create_host_path: false
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        test -s region.osm.pbf
+        test ! -e valhalla.json && test ! -e tiles && test ! -e tiles.tar || exit 1
+        mkdir tiles
+        valhalla_build_config --mjolnir-tile-dir /graph/tiles \
+          --mjolnir-tile-extract /graph/tiles.tar \
+          --mjolnir-admin /graph/admin.sqlite --mjolnir-timezone /graph/timezones.sqlite \
+          --mjolnir-shortcuts false --service-limits-pedestrian-max-distance 100000 \
+          --service-limits-pedestrian-max-locations 15 > build.json
+        valhalla_build_admins -c build.json region.osm.pbf
+        valhalla_build_tiles -c build.json -j 1 region.osm.pbf
+        valhalla_build_extract -c build.json
+        test -s tiles.tar
+        cp build.json valhalla.json
+
+networks:
+  walking:
+    internal: true

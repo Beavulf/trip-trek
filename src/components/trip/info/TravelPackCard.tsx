@@ -1,15 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, CheckCircle2, Clock3, Copy, Download, Navigation, RefreshCw } from "lucide-react";
 import { tripOptions } from "@/hooks/trip/use-trip";
 import { routeOptions } from "@/hooks/trip/use-route";
+import { useSaveTravelPack } from "@/hooks/trip/use-save-travel-pack";
+import { SavedWalk } from "./SavedWalk";
+import { savedMapDay, type DayWalk } from "@/lib/offline-walk";
 import { MobileBottomSheet } from "@/components/trip/mobile-bottom-sheet";
 import { copyText } from "@/components/trip/lodging/stay-actions";
 import { OFFLINE_UPDATE } from "@/lib/offline-copy";
 import {
-  otherSavedTrips, parseTravelPack, saveTravelPack, travelDestinations,
+  otherSavedTrips, parseTravelPack, travelDestinations,
   travelPackReviewAt, travelPackSource, travelRouteChanged, type TravelDestination, type TravelPack,
 } from "@/lib/travel-pack";
 import { timeLabel } from "@/lib/time-of-day";
@@ -43,14 +46,18 @@ function DestinationActions({ target }: { target: TravelDestination }) {
   );
 }
 
-function PackContents({ pack, today, active = false }: { pack: TravelPack; today: string; active?: boolean }) {
+function PackContents({ pack, today, active = false, initialDay }: {
+  pack: TravelPack; today: string; active?: boolean; initialDay?: number | null;
+}) {
   const { days, stays, phrases } = pack;
   const destination = useMemo(() => travelDestinations(days), [days]);
   const [day, chooseDay] = useState(() => {
     const number = active && typeof window !== "undefined" && !navigator.onLine
       ? Number(/^\?day=([1-9]\d{0,4})$/.exec(window.location.search)?.[1]) : null;
-    const requested = days.findIndex(d => d.dayNumber === number);
-    return requested >= 0 ? requested : Math.max(0, days.findIndex(d => d.date.startsWith(today)));
+    const requested = days.findIndex(d => d.dayNumber === (number || initialDay));
+    if (requested >= 0) return requested;
+    const current = days.findIndex(d => d.date.startsWith(today));
+    return current >= 0 ? current : Math.max(0, days.findIndex(d => d.dayNumber === pack.walks?.[0]?.dayNumber));
   });
   const [query, search] = useState("");
   const [limit, show] = useState(24);
@@ -61,6 +68,7 @@ function PackContents({ pack, today, active = false }: { pack: TravelPack; today
     return term ? phrases.filter(p => [p.ru, p.cn, p.pinyin].some(v => v.toLowerCase().includes(term))) : phrases;
   }, [phrases, query]);
   const selected = days[day];
+  const walk = pack.walks?.find(item => item.dayNumber === selected?.dayNumber);
   const field = "w-full min-w-0 rounded-xl border bg-background px-3 text-base min-h-11";
   const empty = "py-2 text-sm text-muted-foreground";
 
@@ -77,10 +85,15 @@ function PackContents({ pack, today, active = false }: { pack: TravelPack; today
       </div>
       {section === 0 && (selected ? (
         <>
-          <select aria-label="День маршрута" value={day} onChange={e => chooseDay(Number(e.target.value))} className={field}>
-            {days.map((d,i) => <option key={i} value={i}>День {d.dayNumber} · {formatTripDate(d.date)} · {d.city || d.title}</option>)}
+          <select aria-label="День маршрута" value={day} onChange={e => chooseDay(Number(e.target.value))} className={cn(field, "truncate")}>
+            {days.map((d,i) => <option key={i} value={i}>День {d.dayNumber} · {formatTripDate(d.date)}
+              {pack.walks?.some(item => item.dayNumber === d.dayNumber) ? " · Пешком" : ""}
+              {d.city ? " · " + d.city : ""}
+            </option>)}
           </select>
-          {selected.title && <h4 className="font-medium">{selected.title}</h4>}
+          {selected.title && selected.title !== "День " + selected.dayNumber && selected.city !== selected.title &&
+            <h4 className="font-medium">{selected.title}</h4>}
+          {walk && <SavedWalk key={walk.key} walk={walk} places={selected.places} />}
           {!selected.places.length && <p className={empty}>На этот день мест пока нет</p>}
           <ol className="divide-y">
             {selected.places.map((p,i) => {
@@ -91,7 +104,7 @@ function PackContents({ pack, today, active = false }: { pack: TravelPack; today
                   {time && <span className={cn("text-xs tabular-nums", p.fixed ? "font-semibold text-primary" : "text-muted-foreground")}>
                     {time}{p.fixed && " · Закреплено"}
                   </span>}
-                  <p className="font-medium">{p.name}</p>
+                  <p className="font-medium">{walk && <span className="mr-1 inline-flex size-5 items-center justify-center rounded-full bg-foreground text-xs text-background">{i + 1}</span>}{p.name}</p>
                   <p className="select-text text-muted-foreground">{target.display || "Адрес не указан"}</p>
                   <DestinationActions target={target} />
                 </li>
@@ -201,33 +214,15 @@ function SavedTripPicker({ userId, tripId, online, today }: Omit<Props, "canEdit
   </>;
 }
 
-export function TravelPackCard({ tripId, userId, online, today, canEdit }: Props) {
+export function TravelPackCard({ tripId, userId, online, today, canEdit, map, walk, initialDay }: Props & {
+  map?: "sheet" | "tab"; walk?: DayWalk | null; initialDay?: number | null;
+}) {
   const raw = useSyncExternalStore(subscribe, () => travelPackSource(tripId, userId), () => null);
   const pack = useMemo(() => parseTravelPack(raw, tripId, userId), [raw, tripId, userId]);
   const warning = usePackWarning(pack, tripId);
-  const [open, toggle] = useState<boolean | null>(online ? null : true);
-  const [error, fail] = useState("");
-  const [busy, setBusy] = useState(false);
-  const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
+  const [open, toggle] = useState<boolean | null>(online && !map ? null : true);
+  const { busy, error, success, save } = useSaveTravelPack(tripId, userId, canEdit);
   const expanded = open ?? !online;
-
-  async function save() {
-    if (active.current) return;
-    const controller = active.current = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20_000);
-    setBusy(true);
-    fail("");
-    try {
-      await saveTravelPack(tripId, userId, controller.signal, canEdit);
-    } catch (e) {
-      fail(e instanceof Error && e.message.startsWith("Проверьте") ? e.message : "Не удалось сохранить данные. Проверьте связь и попробуйте ещё раз.");
-    } finally {
-      clearTimeout(timeout);
-      active.current = null;
-      setBusy(false);
-    }
-  }
 
   return (
     <section data-travel-pack aria-label="В дорогу" className="min-w-0 space-y-3 rounded-2xl border bg-card p-3 sm:p-4">
@@ -239,26 +234,30 @@ export function TravelPackCard({ tripId, userId, online, today, canEdit }: Props
           <p role="status" className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {pack ? (online ? "" : "Без сети · ") + "Копия от " + copyTime(pack.saved)
               : online ? "План, адреса, жильё и фразы на этом устройстве до выхода из аккаунта." : "Подключитесь к сети, чтобы сохранить план, жильё и фразы."}
+            {walk && online && <span className="mt-1 block">В копию войдёт пеший путь за день {walk.dayNumber}. Для схемы загрузим улицы вдоль маршрута.</span>}
+            {!walk && online && map && !pack?.walks?.length && <span className="mt-1 block">Для схемы улиц откройте «Прогулка» → «Весь день» и сохраните путь.</span>}
             {warning && <span className="mt-1 block font-medium text-amber-800 dark:text-amber-300">
               {warning} {online ? "Обновите её перед выходом." : "Обновите её, когда появится связь."}
             </span>}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {pack && <button type="button" aria-expanded={expanded} className="min-h-11 rounded-xl border px-3 text-sm font-medium hover:bg-muted" onClick={() => toggle(!expanded)}>
+          {pack && !map && <button type="button" aria-expanded={expanded} className="min-h-11 rounded-xl border px-3 text-sm font-medium hover:bg-muted" onClick={() => toggle(!expanded)}>
             {expanded ? "Свернуть" : "Открыть копию"}
           </button>}
-          {online && <button type="button" onClick={save} disabled={busy} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-3 text-sm font-semibold text-primary-foreground disabled:opacity-70">
+          {online && <button type="button" onClick={() => void save(walk)} disabled={busy} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-3 text-sm font-semibold text-primary-foreground disabled:opacity-70">
             {busy || pack ? <RefreshCw aria-hidden className={cn("size-4", busy && "motion-safe:animate-spin")} /> : <Download aria-hidden className="size-4" />}
-            {busy ? "Сохраняем…" : pack ? "Обновить копию" : error ? "Повторить" : "Сохранить без сети"}
+            {busy ? "Сохраняем…" : walk ? "Сохранить путь без сети" : pack ? "Обновить копию" : error ? "Повторить" : "Сохранить без сети"}
           </button>}
         </div>
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error} {pack && "Предыдущая копия доступна."}</p>}
-      <SavedTripPicker userId={userId} tripId={tripId} online={online} today={today} />
+      {success && pack && map && <p role="status" className="text-sm text-muted-foreground">{success}</p>}
+      {map !== "sheet" && <SavedTripPicker userId={userId} tripId={tripId} online={online} today={today} />}
       {pack && expanded && (
         <div onFocusCapture={() => toggle(true)} onChangeCapture={() => toggle(true)} onClickCapture={() => toggle(true)}>
-          <PackContents key={pack.saved} pack={pack} today={today} active />
+          <PackContents key={pack.saved} pack={pack} today={today} active
+            initialDay={map === "tab" ? savedMapDay(pack.days, pack.walks, today, initialDay) : walk?.dayNumber ?? initialDay} />
         </div>
       )}
     </section>

@@ -22,6 +22,18 @@ export function googleSearchUrl(query: string) {
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
 }
 
+/** Поиск карточки для проверки фото и отзывов. Идентификатор OSM не является
+ * Google Place ID. Важнее передать местное название и адрес, чем искать перевод. */
+export function placeReviewSearch(p: {
+  lat: number; lng: number; name: string; localName?: string | null; label?: string; address?: string | null;
+}) {
+  const local = p.localName?.trim() || (p.name !== p.label ? p.name.trim() : "");
+  const coordinates = `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
+  const china = inMainlandChina(p.lat, p.lng);
+  const query = local ? `${local} ${p.address?.trim() || coordinates}` : coordinates;
+  return { href: china ? amapSearchUrl(query) : googleSearchUrl(query), provider: china ? "Amap" : "Google Карты", named: !!local };
+}
+
 /** «Как добраться»: карта выбирается по самой точке, поэтому в поездке через две страны не путается */
 export function directionsUrl(p: { lat: number; lng: number; name: string }) {
   return inMainlandChina(p.lat, p.lng) ? amapDirectionsUrl(p.lat, p.lng, p.name) : googleDirectionsUrl(p.lat, p.lng);

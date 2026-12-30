@@ -30,7 +30,8 @@ export const launchScript = `(() => {
     const trip = trips.find(item => item.id === selected) || trips[0];
     const query = "?tripId=" + encodeURIComponent(trip.id);
     start("/api/trip" + query);
-    const tab = location.search === "?tab=info" ? "info" : location.search === "?tab=itinerary" ? "itinerary" : stored?.activeTab;
+    const tab = location.search === "?tab=info" ? "info" : location.search === "?tab=itinerary" ? "itinerary"
+      : location.search === "?tab=map" ? "map" : stored?.activeTab;
     if (!tab || ${JSON.stringify(routeTabs)}.includes(tab)) {
       start("/api/route" + query);
     }

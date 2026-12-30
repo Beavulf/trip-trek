@@ -1,6 +1,6 @@
 // Service Worker для TripTrek — push + умное кэширование + авто-обновление
 // Версия кэша — МЕНЯТЬ ПРИ КАЖДОМ ДЕПЛОЕ!
-const CACHE_VERSION = "v26-12-30-mobile";
+const CACHE_VERSION = "v26-12-30-offline-walk";
 const CACHE_NAME = `triptrek-${CACHE_VERSION}`;
 const STATIC_ASSETS = ["/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
@@ -140,7 +140,7 @@ self.addEventListener("fetch", (event) => {
   // Не сохраняем параметры приглашения, сброса пароля, административные страницы и отчёты.
   // Без сети безопасные ярлыки и день открываются через общую оболочку.
   // Сами адреса с параметрами не записываем даже при доступной сети.
-  const shortcut = navigation && url.pathname === "/" && /^\?(?:day=[1-9]\d{0,4}|tab=info|tab=itinerary)$/.test(url.search);
+  const shortcut = navigation && url.pathname === "/" && /^\?(?:day=[1-9]\d{0,4}|tab=info|tab=itinerary|tab=map)$/.test(url.search);
   if (navigation && (url.pathname !== "/" || (url.search && !shortcut))) return;
   const immutable = hashedAsset(url);
   const asset = immutable || STATIC_ASSETS.includes(url.pathname);

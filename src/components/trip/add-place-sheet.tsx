@@ -24,6 +24,7 @@ export interface AddPlaceData {
   address?: string;
   dayId?: string;
   name?: string;
+  category?: string;
   /** Координаты — центр города дня, а не выбранная точка: адрес по ним подставлять нельзя */
   approximate?: boolean;
 }
@@ -68,7 +69,7 @@ function AddPlaceForm({ initial, onDone, onCancel }: {
   const canEdit = (role === "owner" || role === "member") && !trip.isError && !route.isError && !route.isPaused && !trip.isPaused;
   const create = useCreatePlace();
   const [draft, setDraft] = useState<PlaceDraft>({
-    name: initial.name || "", category: "sight", timeOfDay: "", budget: "",
+    name: initial.name || "", category: initial.category || "sight", timeOfDay: "", budget: "",
     address: initial.address || "", description: "", lat: initial.lat, lng: initial.lng, dayId: initial.dayId || "",
   });
   const [mapOpen, setMapOpen] = useState(false);

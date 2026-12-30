@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <queries>
         <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
     </queries>
@@ -27,6 +30,8 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <service android:name="by.net.guildledger.triptrek.WalkService" android:exported="false"
+            android:foregroundServiceType="location" android:stopWithTask="true" />
         <provider android:name="by.net.guildledger.triptrek.PhotoProvider"
             android:authorities="by.net.guildledger.triptrek.photos" android:exported="false"
             android:grantUriPermissions="true" />
