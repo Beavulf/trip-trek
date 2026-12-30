@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
       // а это ~4KB на поездку из 45 мест (аудит перфоманса 2026-09-13)
       places: {
         where: { tripId },
-        orderBy: { order: "asc" },
+        orderBy: [{ order: "asc" }, { id: "asc" }],
         select: {
           id: true,
           name: true,
@@ -57,6 +57,10 @@ export async function GET(req: NextRequest) {
           lng: true,
           dayId: true,
           timeOfDay: true,
+          startMinute: true,
+          durationMin: true,
+          travelMin: true,
+          fixed: true,
           status: true,
           budget: true,
           address: true,

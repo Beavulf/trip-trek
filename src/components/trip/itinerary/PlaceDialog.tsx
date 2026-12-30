@@ -33,7 +33,9 @@ import { useAuth } from "@/hooks/use-auth";
 import { useTripStore } from "@/lib/trip-store";
 import { focusOnMap } from "@/lib/map-bus";
 import { CATEGORY_META, type Place, type Photo } from "@/lib/types";
-import { diffPlaceDraft, draftFromPlace, type PlaceDraft } from "@/lib/place-draft";
+import { draftFromPlace, placeEdit, type PlaceDraft, type PlaceExpected } from "@/lib/place-draft";
+import { PlaceConflictError } from "@/hooks/trip/use-places";
+import { timeLabel } from "@/lib/time-of-day";
 import { flatRoutePlaces } from "@/lib/route-threads";
 import { directionsUrl } from "@/lib/place-links";
 import { useDialogA11y } from "@/hooks/use-dialog-a11y";
@@ -51,6 +53,44 @@ interface PlaceDialogProps {
   /** Символ валюты поездки для поля бюджета */
   currency?: string;
   onClose: () => void;
+}
+
+const fieldLabels = {
+  name: "Название", category: "Категория", description: "Описание", address: "Адрес",
+  timeOfDay: "Время", budget: "Бюджет", lat: "Широта", lng: "Долгота", notes: "Заметка",
+};
+
+function ConflictNotice({ current, fields, pending, accept, save }: {
+  current: Place;
+  fields: (keyof PlaceExpected)[];
+  pending: boolean;
+  accept: () => void;
+  save: () => void;
+}) {
+  return (
+    <div role="alert" className="mt-2 space-y-2 rounded-xl border border-border bg-secondary/60 p-3 text-sm">
+      <p className="font-medium">Место уже изменили. Ваш текст остался в форме.</p>
+      <p className="text-xs text-muted-foreground">Сейчас в маршруте</p>
+      {fields.map((key) => {
+        const value = key === "category" ? CATEGORY_META[current.category]?.label ?? current.category
+          : key === "timeOfDay" ? timeLabel(current.timeOfDay, { fallback: current.timeOfDay || "Не указано" })
+          : current[key];
+        return (
+          <div key={key} className="whitespace-pre-wrap break-words">
+            <strong>{fieldLabels[key]}</strong> — {value === null || value === "" ? "Не указано" : value}
+          </div>
+        );
+      })}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={pending} onClick={accept} className="min-h-11 flex-1 rounded-lg bg-card px-2 font-medium">
+          Принять из маршрута
+        </button>
+        <button type="button" disabled={pending} onClick={save} className="min-h-11 flex-1 rounded-lg bg-primary px-2 font-medium text-primary-foreground">
+          Сохранить мою версию
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export function PlaceDialog({ place, currency, onClose }: PlaceDialogProps) {
@@ -107,7 +147,7 @@ function PlaceDialogBody({
   const inputRef = useRef<HTMLInputElement>(null);
   // Фокус-трап и возврат фокуса; Escape ведёт локальный обработчик ниже (свернуть форму → закрыть)
   const panelRef = useDialogA11y<HTMLDivElement>(open);
-  const [noteDraft, setNoteDraft] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState<{ value: string; base: string | null; conflict?: Place } | null>(null);
   const [editing, setEditing] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
@@ -115,9 +155,10 @@ function PlaceDialogBody({
   const setActiveTab = useTripStore((s) => s.setActiveTab);
   const { data: placePhotos, isError: photoError, isPending: photoLoading, error: photoFailure, refetch: refreshPhotos } = usePhotos(undefined, place.id);
 
-  // Черновик редактирования; база для диффа — свежая версия места из кэша
+  // Обновление по WS не должно незаметно сдвигать базу сравнения открытой формы.
   const [draft, setDraft] = useState<PlaceDraft>(() => draftFromPlace(place));
-  const [editBase, setEditBase] = useState<PlaceDraft>(draft);
+  const [editBase, setEditBase] = useState(place);
+  const [editConflict, setEditConflict] = useState<Place | null>(null);
 
   // Свежая версия места из кэша дней — статус/рейтинг/заметки отражаются сразу
   const fresh: Place =
@@ -125,8 +166,8 @@ function PlaceDialogBody({
   const baseDraft = useMemo(() => draftFromPlace(fresh), [fresh]);
 
   // После загрузки фото обновляется и маршрут. Не затираем ещё не отправленный текст.
-  const notes = noteDraft ?? fresh.notes ?? "";
-  if (noteDraft !== null && noteDraft === (fresh.notes ?? "")) setNoteDraft(null);
+  const notes = noteDraft?.value ?? fresh.notes ?? "";
+  if (noteDraft && !noteDraft.conflict && notes === (fresh.notes ?? "")) setNoteDraft(null);
 
   // Escape: сначала сворачивает форму редактирования, затем закрывает диалог
   useEffect(() => {
@@ -198,19 +239,25 @@ function PlaceDialogBody({
   const visited = fresh.status === "visited";
 
   // Обновление от другого участника не превращает его правки в наш PATCH.
-  const editDirty = Object.keys(diffPlaceDraft(editBase, draft)).length > 0;
+  const edit = placeEdit(editBase, draft, editConflict);
+  const editDirty = Object.keys(edit.patch).length > 0;
   const startEditing = () => {
-    setEditBase(baseDraft);
+    setEditBase(fresh);
+    setEditConflict(null);
     setDraft(baseDraft);
     setEditing(true);
   };
 
   const saveNotes = async () => {
+    if (!noteDraft) return;
     try {
-      await update.mutateAsync({ id: fresh.id, notes });
+      const expected = { notes: noteDraft.conflict ? noteDraft.conflict.notes : noteDraft.base };
+      await update.mutateAsync({ id: fresh.id, notes, expected });
+      setNoteDraft({ value: notes, base: notes || null });
       toast.success("Заметка сохранена");
-    } catch {
-      toast.error("Не удалось сохранить заметку");
+    } catch (e) {
+      if (e instanceof PlaceConflictError) setNoteDraft({ ...noteDraft, conflict: e.current });
+      else toast.error(e instanceof Error ? e.message : "Не удалось сохранить заметку");
     }
   };
 
@@ -220,11 +267,12 @@ function PlaceDialogBody({
       return;
     }
     try {
-      await update.mutateAsync({ id: fresh.id, ...diffPlaceDraft(editBase, draft) });
+      await update.mutateAsync({ id: fresh.id, ...edit.patch, expected: edit.expected });
       toast.success("Изменения сохранены");
       setEditing(false);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Не удалось сохранить изменения");
+      if (e instanceof PlaceConflictError) setEditConflict(e.current);
+      else toast.error(e instanceof Error ? e.message : "Не удалось сохранить изменения");
     }
   };
 
@@ -453,7 +501,7 @@ function PlaceDialogBody({
                   transition={{ duration: reduceMotion ? 0 : 0.2 }}
                   className="overflow-hidden"
                 >
-                  <div className="p-3 pt-1 space-y-3 border-t border-border">
+                  <fieldset disabled={update.isPending} className="min-w-0 p-3 pt-1 space-y-3 border-t border-border">
                     <PlaceForm
                       value={draft}
                       onChange={(patch) => setDraft((d) => ({ ...d, ...patch }))}
@@ -477,7 +525,19 @@ function PlaceDialogBody({
                         </span>
                       </p>
                     </div>
-                    {editDirty && (
+                    {editConflict && edit.conflicts.length > 0 ? (
+                      <ConflictNotice
+                        current={editConflict}
+                        fields={edit.conflicts}
+                        pending={update.isPending}
+                        accept={() => {
+                          setDraft(edit.merged);
+                          setEditBase(editConflict);
+                          setEditConflict(null);
+                        }}
+                        save={saveEdits}
+                      />
+                    ) : editDirty && (
                       <div className="flex gap-2">
                         <button
                           type="button"
@@ -497,7 +557,7 @@ function PlaceDialogBody({
                         </button>
                       </div>
                     )}
-                  </div>
+                  </fieldset>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -582,12 +642,22 @@ function PlaceDialogBody({
               id="place-notes"
               name="notes"
               value={notes}
-              onChange={(e) => setNoteDraft(e.target.value === (fresh.notes ?? "") ? null : e.target.value)}
+              disabled={update.isPending}
+              maxLength={2000}
+              onChange={(e) => setNoteDraft({ ...(noteDraft ?? { base: fresh.notes }), value: e.target.value })}
               placeholder="Впечатления, советы…"
               rows={3}
               className="w-full rounded-lg border border-input bg-background px-3 py-2 text-base input-mobile resize-none"
             />
-            {notes !== (fresh.notes || "") && (
+            {noteDraft?.conflict ? (
+              <ConflictNotice
+                current={noteDraft.conflict}
+                fields={["notes"]}
+                pending={update.isPending}
+                accept={() => setNoteDraft(null)}
+                save={saveNotes}
+              />
+            ) : notes !== (fresh.notes || "") && (
               <button
                 type="button"
                 onClick={saveNotes}

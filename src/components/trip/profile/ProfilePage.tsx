@@ -151,7 +151,7 @@ function ProfileScreen({ android }: { android: ReactNode }) {
       const pushFailed = !(await detachPushForSignOut());
       const r = await fetch("/api/auth/custom-signout", { method: "POST" });
       if (!r.ok) throw new Error("signout failed");
-      clearOfflineData();
+      await clearOfflineData();
       // Уходим со страницы целиком: signingOut не сбрасываем, чтобы кнопка не «ожила» до перехода
       window.location.replace(new URL(pushFailed ? "/login?push=check" : "/login", window.location.origin));
     } catch {

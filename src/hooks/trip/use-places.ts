@@ -5,17 +5,25 @@ import { toast } from "sonner";
 import { getTripId } from "./trip-id";
 import { invalidateRouteData, queryKeys } from "@/lib/query-keys";
 import type { PlacePatch, PlaceCreateInput } from "@/lib/place-fields";
+import type { PlaceExpected } from "@/lib/place-draft";
+import type { Place } from "@/lib/types";
 import { placeRestorePayload } from "@/lib/place-undo";
 import { trackFirstUserPlaceAdded } from "@/lib/trip-analytics";
 
 // Запись места в read-модели маршрута (кэш ["route"]) — нас интересует только поиск по id
 type PlaceLike = Record<string, unknown>;
 
+export class PlaceConflictError extends Error {
+  constructor(readonly current: Place) {
+    super("Место изменилось. Сравните версии.");
+  }
+}
+
 export function useUpdatePlace() {
   const qc = useQueryClient();
   return useMutation({
     // userName — не поле Place, а подпись автора для WS-события
-    mutationFn: async ({ id, ...data }: { id: string } & PlacePatch & { userName?: string }) => {
+    mutationFn: async ({ id, ...data }: { id: string } & PlacePatch & { userName?: string; expected?: PlaceExpected }) => {
       const r = await fetch(`/api/places/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -23,6 +31,14 @@ export function useUpdatePlace() {
       });
       if (!r.ok) {
         const err = await r.json().catch(() => ({}));
+        if (r.status === 409 && err.current?.id === id) {
+          invalidateRouteData(qc);
+          throw new PlaceConflictError(err.current);
+        }
+        if (r.status === 404) {
+          invalidateRouteData(qc);
+          throw new Error("Место уже удалено.");
+        }
         throw new Error(err.error || "update place failed");
       }
       return r.json() as Promise<{ firstUserPlaceAdded?: boolean }>;

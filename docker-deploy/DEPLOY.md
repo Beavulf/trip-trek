@@ -1,6 +1,6 @@
 # TripTrek — runbook деплоя
 
-Сайт раздаёт подписанный Android Preview. Для нового выпуска подготовьте пакет по
+Для раздачи подписанного Android Preview с сайта подготовьте пакет по
 [инструкции для Android](../mobile/README.md) и включите в одну ревизию
 `mobile/release/TripTrek.apk` и `mobile/release/android.json`. При изменении
 встроенной страницы или нативного кода пересоберите APK с новым номером. Обычные
@@ -8,12 +8,34 @@
 подписи на сервер не передаются. После выпуска проверьте `android` в `/api/app-status`,
 версию в имени файла и SHA-256 скачанного `/api/android/download` по `android.json`.
 
-Подготовка на Windows после увеличения номера и версии в манифесте Android выполняется из корня проекта.
+### Подготовка выпуска с Android Preview 19
 
-```powershell
-.\mobile\android\build.ps1 -Sdk $env:ANDROID_HOME -OutDir .\download
-.\mobile\android\stage-release.ps1 -Sdk $env:ANDROID_HOME -Apk .\download\TripTrek-Preview.apk
-```
+1. Сохраните вместе с кодом `package.json` и `bun.lock`. Для распознавания чеков
+   добавлены `tesseract.js`, `@tesseract.js-data/rus` и `@tesseract.js-data/eng`.
+   Движок `tesseract.js-core` приходит с библиотекой. Все эти пакеты нужны в
+   конечном образе. Фотокнига использует уже имеющийся `pdf-lib`.
+2. Сверьте схему Prisma и обе аддитивные миграции. `20261230143000_trip_ideas`
+   создаёт `TripIdea` и `IdeaVote`. `20261230150000_place_schedule` добавляет
+   к `Place` время начала, продолжительность, время в пути и фиксацию начала.
+   На отдельной тестовой БД проверьте применение обеих миграций и чтение старых
+   мест без расписания. При выпуске сохраните резервную копию БД. Миграции
+   применяет штатный сценарий запуска контейнера до старта сервера.
+3. В `mobile/android/AndroidManifest.xml` для этого выпуска уже указаны код 19 и
+   версия `0.3.0-preview.3`. Соберите Preview с прежним ключом на Windows из корня
+   проекта. Проверьте установку поверх предыдущей версии и подготовьте оба файла
+   для сборки сайта.
+
+   ```powershell
+   .\mobile\android\build.ps1 -Sdk $env:ANDROID_HOME -OutDir .\download
+   .\mobile\android\stage-release.ps1 -Sdk $env:ANDROID_HOME -Apk .\download\TripTrek-Preview.apk
+   ```
+
+4. В собранном образе на стенде сверьте код и версию в `mobile/release/android.json`
+   с манифестом и `/api/app-status`. Проверьте скачивание APK и распознавание чека
+   в чистом профиле браузера. Запросы к `/api/receipt-ocr/` за `worker.min.js`,
+   выбранным вариантом движка LSTM и обеими моделями должны вернуть 200.
+   Статус 503 для разрешённого файла означает, что нужно проверить содержимое
+   `node_modules` в конечном образе и пути из обработчика OCR.
 
 Стек: один VPS, `docker compose` (app + Postgres + Caddy), хранилище локальное
 (фото на томе `triptrek-uploads`), TLS от Let's Encrypt через Caddy.

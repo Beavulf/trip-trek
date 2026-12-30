@@ -1,3 +1,6 @@
+// Эти разделы безусловно читают маршрут при первом показе.
+export const routeTabs = ["dashboard", "itinerary", "map", "timeline", "lodging", "rest", "weather"];
+
 // Только статический код, без подстановки переменных сервера. Скрипт выполняется
 // при разборе HTML до загрузки React. При переходе внутри SPA работают обычные хуки.
 // У каждого URL не более одного потребителя, последующие запросы идут в сеть.
@@ -28,7 +31,7 @@ export const launchScript = `(() => {
     const query = "?tripId=" + encodeURIComponent(trip.id);
     start("/api/trip" + query);
     const tab = location.search === "?tab=info" ? "info" : location.search === "?tab=itinerary" ? "itinerary" : stored?.activeTab;
-    if (!tab || ["dashboard", "itinerary", "map"].includes(tab)) {
+    if (!tab || ${JSON.stringify(routeTabs)}.includes(tab)) {
       start("/api/route" + query);
     }
   }).catch(() => {});

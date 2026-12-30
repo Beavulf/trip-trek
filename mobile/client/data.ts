@@ -2,7 +2,10 @@ import { parseTravelPack, projectTravelPack, type TravelPack } from "../../src/l
 
 export type { TravelPack };
 type Entry = { id: string; title: string; saved: string | null };
-type Library = { mode: "online" | "guest" | "offline" | "error"; trips: Entry[] };
+type Library = {
+  mode: "online" | "guest" | "offline" | "error"; trips: Entry[];
+  temporary?: boolean; confirmed?: Set<string>;
+};
 
 const prefix = "tt_offline_mobile_";
 const ownerKey = prefix + "owner";
@@ -13,6 +16,7 @@ const storageError = "Проверьте свободное место и дос
 // У каждого разрешения срок жизни до следующего открытия библиотеки.
 // Поздний ответ или старая кнопка сохранения не могут записать чужой снимок.
 let revision = 0;
+let listCheckedAt = 0;
 let owner = "";
 let persisted = false;
 const grants = new Map<string, object>();
@@ -86,6 +90,20 @@ export function readCopy(id: string): TravelPack | null {
   return grant(id) ? stored(id) : null;
 }
 
+// Вернуться к списку можно без нового запроса, пока подтверждение права на
+// каждую строку ещё действует. Выйти из аккаунта могли и в другом окне.
+export function returnList(previous: Library, current: string, user: string): Library | undefined {
+  if (previous.mode === "online" && Date.now() - listCheckedAt > 60_000) return;
+  if (!user || ownerId() !== user || !grant(current) || previous.trips.some(row => !grant(row.id))) return;
+  const saved = readCopy(current)?.saved ?? null;
+  const trips = previous.trips.flatMap(row => {
+    if (row.id !== current) return [row];
+    if (!saved && previous.mode === "offline") return [];
+    return [{ ...row, saved }];
+  });
+  return { ...previous, trips };
+}
+
 export function removeCopy(id: string): void {
   if (!grant(id)) return;
   grants.set(id, {});
@@ -129,7 +147,7 @@ function check(request: number, signal: AbortSignal) {
   }
 }
 
-function get(path: string, signal: AbortSignal) {
+async function get(path: string, signal: AbortSignal) {
   return fetch("/api/" + path, { signal, cache: "no-store", credentials: "same-origin", redirect: "error" });
 }
 
@@ -147,9 +165,22 @@ export async function library(signal: AbortSignal): Promise<Library> {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return offline();
 
   const failed: Library = { mode: "error", trips: [] };
-  const fallback = () => {
+  let confirmed: Set<string> | undefined;
+  let validForOwner = () => true;
+  const purgeRevoked = () => {
+    if (!persisted || !confirmed) return;
+    for (const key of keys()) {
+      if (!confirmed.has(key.slice(copies.length))) localStorage.removeItem(key);
+    }
+  };
+  const fallback = (networkError = false): Library => {
+    // Список мог ответить даже при зависшей проверке сессии. Исключённую
+    // поездку нельзя снова показывать по старой локальной копии.
+    if (!validForOwner()) return failed;
+    purgeRevoked();
     const saved = offline();
-    return saved.trips.length ? saved : failed;
+    const result = saved.trips.length || networkError ? saved : { ...failed, temporary: true };
+    return confirmed ? { ...result, confirmed } : result;
   };
   // Общий предел для проверки сессии, списка и чтения тел ответов.
   // Сигнал внешней отмены и истечение срока различаем даже в старых WebView.
@@ -160,56 +191,76 @@ export async function library(signal: AbortSignal): Promise<Library> {
   const stopped = new Promise<never>((_, reject) => {
     controller.signal.addEventListener("abort", () => reject(new DOMException("Запрос отменён", "AbortError")), { once: true });
   });
+  // Запросы независимы. При сетевом сбое ждём результата второго запроса:
+  // его 401/403 важнее запасной копии. Отказ прерывает ожидание сразу.
+  const forbidden = Symbol("forbidden");
+  const network = Symbol("network");
+  const unavailable = Symbol("unavailable");
+  const read = async (path: string) => {
+    const response = await get(path, controller.signal).catch(() => null);
+    if (!response) return network;
+    if (response.status === 401 || response.status === 403) throw forbidden;
+    if (response.status >= 500) return unavailable;
+    if (!response.ok) throw new Error(denied);
+    return response.json();
+  };
   try {
-    const session = await Promise.race([get("auth/custom-session", controller.signal), stopped]);
+    const session = read("auth/custom-session").then(body => {
+      if (controller.signal.aborted) return unavailable;
+      check(request, signal);
+      if (body === network || body === unavailable) return body;
+      if (body?.user === null) throw forbidden;
+      const id = body?.user?.id;
+      if (typeof id !== "string" || !id) throw new Error(denied);
+      // Не ждём списка для удаления копий прежнего аккаунта.
+      if (id !== owner) {
+        clear();
+        owner = id;
+        try {
+          localStorage.setItem(ownerKey, owner);
+          persisted = true;
+        } catch { /* Чтение с сервера остаётся доступным. */ }
+      }
+      return id;
+    });
+    const list = read("trips").then(rows => {
+      if (rows === unavailable || rows === network) return rows;
+      if (!Array.isArray(rows) || rows.some(row => typeof row?.id !== "string" || !row.id ||
+        typeof row.title !== "string")) throw new Error(denied);
+      confirmed = new Set(rows.map(row => row.id));
+      validForOwner = () => rows.every(row => !Array.isArray(row.members) ||
+        row.members.some((member: { userId: string }) => member?.userId === owner));
+      return rows;
+    });
+    const [user, rows] = await Promise.race([Promise.all([session, list]), stopped]);
     check(request, signal);
-    if (session.status === 401 || session.status === 403) return guest();
-    if (session.status >= 500) return fallback();
-    if (!session.ok) return failed;
-    const body = await Promise.race([session.json(), stopped]);
-    check(request, signal);
-    if (body?.user === null) return guest();
-    const id = body?.user?.id;
-    if (typeof id !== "string" || !id) return failed;
-    if (id !== owner) {
-      clear();
-      owner = id;
-      try {
-        localStorage.setItem(ownerKey, owner);
-        persisted = true;
-      } catch { /* Чтение с сервера остаётся доступным. */ }
-    }
-    const response = await Promise.race([get("trips", controller.signal), stopped]);
-    check(request, signal);
-    if (response.status === 401 || response.status === 403) return guest();
-    if (response.status >= 500) return fallback();
-    if (!response.ok) return failed;
-    const rows = await Promise.race([response.json(), stopped]);
-    check(request, signal);
-    if (!Array.isArray(rows) || rows.some(row => typeof row?.id !== "string" || !row.id ||
-      typeof row.title !== "string" || (Array.isArray(row.members) &&
-        !row.members.some((member: { userId: string }) => member?.userId === owner)))) return failed;
+    if (user === unavailable || rows === unavailable) return fallback();
+    if (user === network || rows === network) return fallback(true);
+    if (!Array.isArray(rows) || !validForOwner()) return failed;
 
     const trips = rows.map(row => {
       grants.set(row.id, {});
       return { id: row.id, title: row.title, saved: stored(row.id)?.saved ?? null };
     });
     // Только подтверждённый полный список может отозвать отдельные поездки.
-    if (persisted) {
-      for (const key of keys()) {
-        if (!grants.has(key.slice(copies.length))) localStorage.removeItem(key);
-      }
-    }
+    purgeRevoked();
+    listCheckedAt = Date.now();
     return { mode: "online", trips };
   } catch (error) {
     check(request, signal);
     grants.clear();
+    if (error === forbidden) return guest();
     if (controller.signal.aborted) return fallback();
-    return error instanceof TypeError ? offline() : failed;
+    return failed;
   } finally {
     clearTimeout(timeout);
     signal.removeEventListener("abort", cancel);
+    controller.abort();
   }
+}
+
+export class TemporaryTripError extends Error {
+  constructor() { super("Не удалось обновить поездку. Попробуйте ещё раз."); }
 }
 
 export async function loadTrip(id: string, signal: AbortSignal): Promise<TravelPack> {
@@ -218,8 +269,10 @@ export async function loadTrip(id: string, signal: AbortSignal): Promise<TravelP
   check(request, signal);
   if (!token) throw new Error(denied);
   const parts = await Promise.all(["route", "lodgings", "phrases"].map(async path => {
-    const response = await get(path + "?tripId=" + encodeURIComponent(id), signal);
+    const response = await get(path + "?tripId=" + encodeURIComponent(id), signal).catch(() => null);
     check(request, signal);
+    // Временная ошибка одной части не скрывает отзыв доступа в соседней.
+    if (!response || response.status >= 500) return undefined;
     if (response.status === 401 && grant(id)) clear();
     if (grant(id) !== token) throw new Error(denied);
     if (response.status === 403 || response.status === 404) {
@@ -232,6 +285,7 @@ export async function loadTrip(id: string, signal: AbortSignal): Promise<TravelP
   }));
   check(request, signal);
   if (grant(id) !== token) throw new Error(denied);
+  if (parts.includes(undefined)) throw new TemporaryTripError();
   const [route, stays, phrases] = parts;
   if (typeof route?.meta?.currency !== "string" || typeof route.meta.title !== "string" ||
       [stays, phrases].some(rows => !Array.isArray(rows) || rows.some(row => row.tripId && row.tripId !== id))) {

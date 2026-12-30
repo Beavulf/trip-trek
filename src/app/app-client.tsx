@@ -3,6 +3,8 @@
 import { keepPreviousData, queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useTripStore, type TripTab } from "@/lib/trip-store";
 import { TabVisit, type Visits } from "@/components/trip/tab-memory";
+import { SharedIdea } from "@/components/trip/shared-idea";
+import { useClientHealth } from "@/hooks/trip/use-client-health";
 import { AppShell } from "@/components/trip/app-shell";
 import { InfoPanel } from "@/components/trip/info";
 import { Dashboard } from "@/components/trip/dashboard";
@@ -19,6 +21,7 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { uploadExpenses, pendingExpenses, rejectedExpense } from "@/lib/budget/offline-expenses";
 import { finishLaunch } from "@/lib/launch-fetch";
+import { routeTabs } from "./launch-script";
 import { boardOptions } from "@/hooks/trip/use-board";
 import { expensesOptions } from "@/hooks/trip/use-expenses";
 import { foodsOptions } from "@/hooks/trip/use-foods";
@@ -75,6 +78,7 @@ function warmTab(client: QueryClient, key: TripTab) {
 // Запрашиваем данные только после выбора раздела, параллельно с его кодом.
 // Наведение подгружает только JS. Ключи и проверка ответов общие с хуками экранов.
 function prefetchTabData(client: QueryClient, key: TripTab, tripId: string) {
+  if (routeTabs.includes(key)) void client.prefetchQuery(routeOptions(tripId));
   switch (key) {
     case "food": void client.prefetchQuery(foodsOptions(tripId)); break;
     case "phrases": void client.prefetchQuery(phrasesOptions(tripId)); break;
@@ -101,13 +105,17 @@ const SectionView = memo(function SectionView({ View, active }: { View: TabModul
 function TripContent({ tripId }: { tripId: string }) {
   const client = useQueryClient();
   const activeTab = useTripStore((s) => s.activeTab);
-  const mapEverOpened = useTripStore((s) => s.mapEverOpened);
+  // Жизненный цикл ограничен парой пользователь + поездка. Учитываем и
+  // восстановленную вкладку, когда setActiveTab вообще не вызывался.
+  const [mapEverOpened, keepMap] = useState(false);
   const tab = useQuery({ ...tabOptions(activeTab), placeholderData: keepPreviousData });
   // Сохраняем вид карты после первого посещения. Подписка сама ничего не загружает.
   const MapView = useQuery({ ...tabOptions("map"), enabled: false }).data?.View;
   const shown = tab.data?.key;
   const View = tab.data?.View;
   const pending = tab.isPlaceholderData || tab.isPending;
+  useClientHealth(shown, pending);
+  if (shown === "map" && !mapEverOpened) keepMap(true);
 
   // Подписки первой открытой вкладки уже забрали свои ответы. Остатки
   // не должны пригодиться при возврате из другого раздела или после правок.
@@ -126,6 +134,7 @@ function TripContent({ tripId }: { tripId: string }) {
 
   return (
     <>
+      {tripId && <SharedIdea tripId={tripId} />}
       {pending && (
         <div className="tab-progress" role="status" aria-label="Загрузка раздела" />
       )}
@@ -168,7 +177,7 @@ function primeLaunch(client: QueryClient, userId: string) {
     if (id !== selected) setTripId(id);
     const summary = client.prefetchQuery(tripOptions(id));
     const tab = useTripStore.getState().activeTab;
-    if (tab === "dashboard" || tab === "itinerary" || tab === "map") {
+    if (routeTabs.includes(tab)) {
       await Promise.all([summary, client.prefetchQuery(routeOptions(id))]);
     } else {
       await summary;
@@ -197,6 +206,10 @@ export function MainApp() {
     useTripStore.getState().setActiveTab(search === "?tab=info" || !navigator.onLine ? "info" : "itinerary");
     window.history.replaceState(window.history.state, "", "/" + window.location.hash);
   }, []);
+  // Пока проверяется сессия, разрешено греть только код выбранного экрана.
+  useLayoutEffect(() => {
+    warmTab(client, useTripStore.getState().activeTab);
+  }, [client]);
   const { data: session, status, sessionError, retrySession } = useAuth(primeLaunch);
   const tripId = useCurrentTripId();
 

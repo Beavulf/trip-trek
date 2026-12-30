@@ -1,6 +1,6 @@
-import { library, loadTrip, ownerId, prepareFullTrip, readCopy, removeCopy, storeCopy, type TravelPack } from "./data";
-import { directionsUrl, amapSearchUrl, googleSearchUrl } from "../../src/lib/place-links";
-import { inMainlandChina } from "../../src/lib/mainland-china";
+import { library, loadTrip, ownerId, prepareFullTrip, readCopy, removeCopy, returnList, storeCopy, TemporaryTripError, type TravelPack } from "./data";
+import { travelDestinations, type TravelDestination } from "../../src/lib/travel-pack";
+import { clockLabel } from "../../src/lib/day-schedule";
 import { timeLabel } from "../../src/lib/time-of-day";
 
 const root = document.querySelector<HTMLElement>("#root")!;
@@ -52,6 +52,9 @@ let timer = 0;
 let message = 0;
 let pack:TravelPack | null=null;
 let current="";
+let openedBy="";
+let stale=false;
+let checking=false;
 let day=0,section=0;
 let loading=false;
 let fresh=false;
@@ -70,12 +73,28 @@ function request() {
   const controller=task;
   refresh.disabled=loading=true;
   window.clearTimeout(timer);
-  timer=window.setTimeout(()=>{controller.abort();done();if(!pack)showLibrary();notify("Проверьте связь и попробуйте ещё раз.");},12000);
+  timer=window.setTimeout(()=>{
+    controller.abort();done();
+    if(pack&&current&&openedBy===ownerId()){setStale(true);return;}
+    if(!pack)showLibrary();
+    notify("Проверьте связь и попробуйте ещё раз.");
+  },12000);
   return controller.signal;
 }
 function done() {
   refresh.disabled=loading=false;
+  checking=false;
   window.clearTimeout(timer);
+}
+function setStale(value:boolean) {
+  stale=value;
+  const warning=root.querySelector<HTMLElement>("#stale");
+  if(warning)warning.hidden=!value;
+  const save=root.querySelector<HTMLButtonElement>("[data-op=save]");
+  if(save)save.disabled=save.hidden=value;
+  const status=root.querySelector<HTMLElement>(".status");
+  if(status)status.hidden=value;
+  if(value)notify("Не удалось обновить план. Проверьте связь и попробуйте ещё раз.");
 }
 function showLibrary(){
   back.hidden=true;
@@ -125,6 +144,7 @@ function selectDay(p:TravelPack){
 }
 function visit(p:TravelPack,id:string,latest:boolean) {
   pack=p;current=id;fresh=latest;
+  openedBy=ownerId();stale=false;
   scrollAt=window.scrollY;
   selectDay(p);
   try { history.pushState({detail:true},"","#plan"); }
@@ -151,6 +171,9 @@ async function load(id:string,updating=false){
   }catch(e){
     if(signal.aborted)return;
     done();
+    if(updating&&e instanceof TemporaryTripError&&openedBy&&openedBy===ownerId()){
+      setStale(true);return;
+    }
     if(!readCopy(id)&&updating){pack=null;root.replaceChildren();history.back();}
     notify(e instanceof Error&&e.name==="Error"?e.message:"Не удалось открыть поездку. Проверьте подключение.");
   }
@@ -165,6 +188,7 @@ function details(){
   const saved=local?`<div class="status">${icon("check")} На устройстве · ${stamp(local.saved)}</div>`:
     fresh&&!sample?`<button class="outlined" data-op="save">${icon("save")} Сохранить без сети</button>`:"";
   root.innerHTML=`${sample?`<div class="caption">Пример поездки</div>`:""}<h1>${esc(pack.title)}</h1>${saved}
+    <button id="stale" class="outlined" data-op="refresh" hidden>${icon("sync")} План мог устареть. Обновить</button>
     <div class="bar" role="group" aria-label="Раздел маршрута">${["План","Жильё","Фразы"].map((s,i)=>`<button data-section="${i}" aria-pressed="${section===i}">${s}</button>`).join("")}</div>
     <div id="body"></div>
     ${sample?`<button class="outlined" data-op="back">К моим поездкам</button>`:
@@ -177,29 +201,22 @@ function renderSection(){
   const {days,stays,phrases}=pack;
   const body=document.querySelector<HTMLElement>("#body")!;
   const stop=(i:number,content:string)=>`<div class="stop"><span class="num">${i+1}</span><div class="content">${content}</div></div>`;
-  let points: {city:string;lat:number;lng:number}[]|undefined;
-  const searchAddress=(city:string,address:string)=>{
-    points??=days.flatMap(d=>d.places.filter(p=>p.lat!=null&&p.lng!=null&&(p.lat||p.lng)).map(p=>({city:d.city,lat:p.lat!,lng:p.lng!})));
-    const same=points.filter(p=>city&&p.city===city);
-    const relevant=same.length?same:points;
-    const search=relevant.length&&relevant.every(p=>inMainlandChina(p.lat,p.lng))?amapSearchUrl:googleSearchUrl;
-    return search([city,address].filter(Boolean).join(" "));
-  };
-  const maps=(url:string)=>url?`<a href="${esc(url)}">${icon("map")} Открыть карту</a>`:"";
+  const getDestination=travelDestinations(days);
+  const maps=(dest:TravelDestination)=>dest.copy?`<div class="road-tools"><a href="${esc(dest.url)}">${icon("map")} Открыть карту</a>
+    <button data-copy="${esc(dest.copy)}" aria-label="Скопировать ${dest.kind}">Копировать</button></div>`:"";
   if(section===0){
     const d=days[day];
     body.innerHTML=d?`<select aria-label="День маршрута">${days.map((v,i)=>`<option value="${i}" ${i===day?"selected":""}>День ${v.dayNumber} · ${date(v.date)} · ${esc(v.city)}</option>`).join("")}</select><h2>${esc(d.title)}</h2>`+
       (d.places.map((p,i)=>{
-        const coords=p.lat!=null&&p.lng!=null&&(p.lat||p.lng)?{name:p.name,lat:p.lat,lng:p.lng}:null;
-        const url=coords?directionsUrl(coords):p.address&&searchAddress(d.city,p.address);
-        return stop(i,`<small>${esc(timeLabel(p.timeOfDay)??"")}</small><h3>${esc(p.name)}</h3><p>${esc(p.address||(coords?coords.lat+", "+coords.lng:"Без адреса"))}</p>`+
-        maps(url));
+        const dest=getDestination(p,d.city);
+        const timing=p.startMinute!=null ? clockLabel(p.startMinute)+(p.fixed?" · Закреплено":"") : timeLabel(p.timeOfDay);
+        return stop(i,`<small>${esc(timing)}</small><h3>${esc(p.name)}</h3><p>${esc(dest.display||"Без адреса")}</p>`+maps(dest));
       }).join("")||'<p class="note">На этот день мест пока нет.</p>'):'<p class="note">Добавьте дни в полном режиме.</p>';
     const select=body.querySelector("select");
     if(select)select.onchange=()=>{day=Number(select.value);renderSection();};
   }else if(section===1){
     body.innerHTML=stays.map((stay,i)=>stop(i,`<h3>${esc(stay.name)}</h3><p>${esc(stay.nameLocal)}</p><p>${esc([stay.city,stay.address].filter(Boolean).join(" · "))}</p>
-      <p>Заезд · ${date(stay.checkIn)} ${esc(stay.checkInTime)}<br>Выезд · ${date(stay.checkOut)} ${esc(stay.checkOutTime)}</p>${maps(stay.address&&searchAddress(stay.city,stay.address))}`)).join("")||'<p class="note">В поездке пока нет жилья.</p>';
+      <p>Заезд · ${date(stay.checkIn)} ${esc(stay.checkInTime)}<br>Выезд · ${date(stay.checkOut)} ${esc(stay.checkOutTime)}</p>${maps(getDestination(stay,stay.city))}`)).join("")||'<p class="note">В поездке пока нет жилья.</p>';
   }else{
     body.innerHTML='<input aria-label="Поиск по фразам" type="search" placeholder="Например, билет"><div id="results"></div>';
     const field=body.querySelector("input")!;
@@ -237,7 +254,12 @@ function confirmRemove() {
 root.addEventListener("click",event=>{
   const button=(event.target as HTMLElement).closest<HTMLElement>("button,a[data-op]");
   if(!button)return;
-  const {op,id,section:tab}=button.dataset;
+  const {op,id,section:tab,copy}=button.dataset;
+  if(copy){
+    if (!navigator.clipboard?.writeText) notify("Зажмите адрес, чтобы скопировать.");
+    else void navigator.clipboard.writeText(copy).then(()=>notify("Скопировано"),()=>notify("Зажмите адрес, чтобы скопировать."));
+    return;
+  }
   if(op==="demo"){task.abort();done();visit(demo,"",false);}
   if(op==="full"){
     if(loading)notify("Подождите, проверяем доступ.");
@@ -253,6 +275,7 @@ root.addEventListener("click",event=>{
     event.preventDefault();return;
   }
   if(op==="retry")void home();
+  if(op==="refresh")refresh.click();
   if(op==="back")history.back();
   if(id!==undefined&&session?.trips[Number(id)])void load(session.trips[Number(id)].id);
   if(tab!==undefined&&pack){
@@ -260,13 +283,13 @@ root.addEventListener("click",event=>{
     root.querySelectorAll<HTMLElement>("[data-section]").forEach(el=>el.setAttribute("aria-pressed",String(el.dataset.section===tab)));
     renderSection();
   }
-  if(op==="save"&&current&&pack&&!loading){
+  if(op==="save"&&current&&pack&&!loading&&!stale){
     try{storeCopy(current,pack);details();notify("Поездка сохранена на телефоне");}
     catch(e){notify(e instanceof Error?e.message:"Не удалось сохранить копию");}
   }
   if(op==="remove"&&current&&!loading)confirmRemove();
 });
-refresh.onclick=()=>current?void load(current,true):void home();
+refresh.onclick=()=>current?(stale?void resume(true):void load(current,true)):void home();
 back.onclick=()=>history.back();
 function reset(){
   refresh.hidden=false;back.hidden=true;
@@ -277,28 +300,36 @@ function reset(){
 }
 // Проверяем членство заново, но не пересоздаём DOM открытого плана при
 // неизменной копии. Так остаются на месте поиск, фокус, выбранный день и скролл.
-async function resume(){
-  if(pack===demo)return;
+async function resume(force=false){
+  if(pack===demo||checking)return;
   if(!pack||!current){void home();return;}
   const id=current;
-  const before=ownerId();
+  const before=openedBy;
+  if(!before||ownerId()!==before){reset();return;}
   const signal=request();
+  checking=true;
   try{
     const next=await library(signal);
     if(signal.aborted)return;
     const row=next.trips.find(t=>t.id===id);
-    if(!row||!before||ownerId()!==before){
-      reset();
+    if(!row&&ownerId()===before&&(next.mode==="offline"||next.temporary)&&
+      (!next.confirmed||next.confirmed.has(id))){
+      done();setStale(true);return;
+    }
+    if(!row||ownerId()!==before){
+      document.querySelector("dialog")?.close();
+      session=next;current="";pack=null;done();showLibrary();
       if(location.hash)history.replaceState(null,"",location.href.split("#")[0]);
       notify("Доступ к поездке изменился. Проверьте список поездок.");
       return;
     }
     session=next;
     const local=readCopy(id);
-    const latest=local??await loadTrip(id,signal);
+    const latest=local&&!force?local:await loadTrip(id,signal);
     if(signal.aborted)return;
-    fresh=!local;
-    done();
+    if(local&&force)storeCopy(id,latest);
+    fresh=!local||force;
+    done();setStale(false);
     if(latest.saved===pack.saved&&local)return;
     const previous=pack;
     pack=latest;
@@ -310,14 +341,25 @@ async function resume(){
     const field=root.querySelector("input");
     if(field&&search){field.value=search;field.dispatchEvent(new Event("input"));}
     window.scrollTo(0,y);
-  }catch{
+  }catch(e){
     if(signal.aborted)return;
+    if(e instanceof TemporaryTripError&&before===ownerId()){
+      done();setStale(true);return;
+    }
     reset();
     notify("Не удалось обновить план. Проверьте связь.");
   }
 }
-window.addEventListener("popstate",reset);
-window.addEventListener("pageshow",e=>{if(e.persisted)reset();});
+window.addEventListener("popstate",()=>{
+  if(location.hash==="#plan"&&pack)return;
+  const previous=!loading&&pack&&session&&navigator.onLine===(session.mode==="online")&&
+    returnList(session,current,openedBy);
+  if(!previous){reset();return;}
+  document.querySelector("dialog")?.close();
+  session=previous;current="";pack=null;showLibrary();
+  window.scrollTo(0,scrollAt);
+});
+window.addEventListener("pageshow",e=>{if(e.persisted){activeSince=0;void resume();}});
 window.addEventListener("online",()=>void resume());
 window.addEventListener("offline",()=>{if(!pack)void home();});
 window.addEventListener("storage",e=>{

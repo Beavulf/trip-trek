@@ -4,6 +4,7 @@ import { publish } from "@/lib/ws-bus";
 import { requireTripEditor } from "@/lib/api-auth";
 import { pickPatchablePlace } from "@/lib/place-fields";
 import { claimFirstUserPlaceAdded } from "@/lib/trip-activation";
+import { restoredTiming } from "./schedule/input";
 
 // POST /api/places — создать место. Поля и капы — через общий контракт place-fields.
 export async function POST(req: NextRequest) {
@@ -15,6 +16,8 @@ export async function POST(req: NextRequest) {
   if (!input.name || !input.dayId || !tripId || typeof input.lat !== "number" || typeof input.lng !== "number") {
     return NextResponse.json({ error: "name, dayId, tripId, lat, lng required" }, { status: 400 });
   }
+  const timing = restoredTiming.safeParse(body);
+  if (!timing.success) return NextResponse.json({ error: "Проверьте расписание места." }, { status: 400 });
 
   // dayId обязан принадлежать этой поездке (аудит 2026-09-12; как в journal)
   const day = await db.day.findFirst({ where: { id: input.dayId, tripId }, select: { id: true } });
@@ -44,6 +47,7 @@ export async function POST(req: NextRequest) {
         dayId,
         tripId,
         timeOfDay: input.timeOfDay ?? null,
+        ...timing.data,
         budget: input.budget ?? null,
         address: input.address ?? null,
         order,

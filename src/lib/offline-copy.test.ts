@@ -50,6 +50,16 @@ describe("копия на устройстве", () => {
     expect(pendingExpenseCount("me")).toBe(0);
   });
 
+  it("отзыв доступа удаляет сравнение только нужной поездки", () => {
+    localStorage.setItem("tt_offline_seen_t1", "one");
+    localStorage.setItem("tt_offline_seen_t2", "two");
+    forgetOfflineTrip("t1");
+    expect(localStorage.getItem("tt_offline_seen_t1")).toBeNull();
+    expect(localStorage.getItem("tt_offline_seen_t2")).toBe("two");
+    clearOfflineData();
+    expect(localStorage.getItem("tt_offline_seen_t2")).toBeNull();
+  });
+
   it("отзыв в полном режиме удаляет и копию той же поездки в мобильном клиенте", () => {
     localStorage.setItem("tt_offline_mobile_pack_t1", "one");
     localStorage.setItem("tt_offline_mobile_pack_t2", "two");

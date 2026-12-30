@@ -16,6 +16,7 @@ import { FxHint } from "../fx-hint";
 import { getSavedCurrency, saveCurrency, clearSavedCurrency } from "@/lib/currency-pref";
 import { StickySubmit } from "../quick-add/StickySubmit";
 import { CategoryField } from "./CategoryField";
+import { ReceiptForm } from "./ReceiptForm";
 
 interface AddExpenseFormProps {
   onDone: () => void;
@@ -27,6 +28,8 @@ export function AddExpenseForm({ onDone }: AddExpenseFormProps) {
   const add = useAddExpense();
   const { data: session } = useAuth();
   const currentUserId = (session?.user as { id?: string } | undefined)?.id || "";
+  const [mode, setMode] = useState<"single" | "receipt" | "back">("single");
+  const [savingReceipt, setSavingReceipt] = useState(false);
 
   const [amount, setAmount] = useState("");
   const [chosenCurrency, setCurrencyCode] = useState(() => getSavedCurrency(tripId));
@@ -155,6 +158,22 @@ export function AddExpenseForm({ onDone }: AddExpenseFormProps) {
 
   return (
     <div className="space-y-3">
+      <div role="group" aria-label="Способ добавления" className="grid grid-cols-2 gap-1 rounded-2xl bg-muted p-1">
+        {(["single", "receipt"] as const).map(key => (
+          <button key={key} type="button" disabled={savingReceipt || add.isPending}
+            className="min-h-11 rounded-xl px-1 text-sm font-medium text-muted-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm"
+            aria-pressed={key === "receipt" ? mode === "receipt" : mode !== "receipt"}
+            onClick={() => setMode(key === "receipt" ? key : mode === "single" ? mode : "back")}>
+            {key === "receipt" ? "Чек по позициям" : "Одна трата"}
+          </button>
+        ))}
+      </div>
+      {mode !== "single" && <div hidden={mode !== "receipt"}>
+        <ReceiptForm key={`${tripId}:${currentUserId}`} tripId={tripId} userId={currentUserId}
+          initial={{ amount, category, paidById, dayId, currencyCode }} participants={participants}
+          days={trip?.days ?? []} saving={savingReceipt} setSaving={setSavingReceipt} onDone={onDone} />
+      </div>}
+      <div hidden={mode === "receipt"} className="space-y-3">
       {/* Сумма + валюта — сразу в фокусе, крупные (аудит 2026-10-06: submit был
           за пределами первого экрана, поля шли вразнобой) */}
       <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
@@ -340,6 +359,7 @@ export function AddExpenseForm({ onDone }: AddExpenseFormProps) {
           Добавить трату{amountUSD > 0 ? ` · ${moneyExact("$", amountUSD)}` : ""}
         </button>
       </StickySubmit>
+      </div>
     </div>
   );
 }

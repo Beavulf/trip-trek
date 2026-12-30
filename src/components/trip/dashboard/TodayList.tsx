@@ -5,9 +5,12 @@ import { useUpdatePlace } from "@/hooks/use-trip";
 import { type Day, type Place } from "@/lib/types";
 import { toast } from "sonner";
 import { cn, haptic } from "@/lib/utils";
+import { clockLabel } from "@/lib/day-schedule";
 import { daySections, timeLabel } from "@/lib/time-of-day";
 import { directionsUrl } from "@/lib/place-links";
 import { moneyWhole } from "@/lib/budget/format";
+
+import { PlaceActions } from "./RoadActions";
 
 interface TodayListProps {
   currentDay: Day;
@@ -51,7 +54,7 @@ function TodayRow({ place, next, sym, canEdit, onOpen }: RowProps) {
   const visited = place.status === "visited";
   const detail = [
     next ? "Следующее место" : "",
-    timeLabel(place.timeOfDay),
+    place.startMinute != null ? clockLabel(place.startMinute) : timeLabel(place.timeOfDay),
     place.budget ? moneyWhole(sym, place.budget) : "",
   ].filter(Boolean).join(" · ");
 
@@ -67,7 +70,8 @@ function TodayRow({ place, next, sym, canEdit, onOpen }: RowProps) {
 
   const Status = visited ? CheckCircle2 : Circle;
   return (
-    <li className={cn("flex items-center gap-1 sm:gap-2", next && "rounded-xl border-none bg-primary/[0.065] py-1")}>
+    <li className={cn(next && "rounded-xl border-none bg-primary/[0.065] py-1")}>
+      <div className="flex items-center gap-1 sm:gap-2">
       {canEdit ? (
         <button
           type="button"
@@ -95,7 +99,7 @@ function TodayRow({ place, next, sym, canEdit, onOpen }: RowProps) {
         </span>
         {next && place.address && <span className="mt-1 block text-xs text-muted-foreground">{place.address}</span>}
       </button>
-      {place.lat !== 0 && place.lng !== 0 && (
+      {!next && (place.lat !== 0 || place.lng !== 0) && (
         <a
           href={directionsUrl(place)}
           target="_blank"
@@ -108,6 +112,8 @@ function TodayRow({ place, next, sym, canEdit, onOpen }: RowProps) {
           <Navigation className="size-[18px]" aria-hidden />
         </a>
       )}
+      </div>
+      {next && <PlaceActions place={place} />}
     </li>
   );
 }

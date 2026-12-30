@@ -10,22 +10,99 @@ import { ImageCompressError } from "@/lib/image-compress";
 import { getUploadQueue } from "@/lib/upload-queue/browser";
 import { prepareForUpload } from "@/lib/upload-queue/prepare";
 import type { Prepared } from "@/lib/upload-queue/types";
+import { validLocation } from "@/lib/map-location";
 import { DayPicker } from "./DayPicker";
 import { PhotoBatch } from "./PhotoBatch";
 import { StickySubmit } from "./StickySubmit";
 
-type GeoStatus = "idle" | "requesting" | "granted" | "denied";
-type GeoCoords = { lat: number; lng: number };
+type PhotoPin =
+  | { kind: "idle" | "requesting" | "denied" | "unavailable" | "timeout" }
+  | { kind: "ready"; source: "exif" | "device"; coords: NonNullable<Prepared["coords"]>; address?: string };
+
+// Одна операция на выбранный кадр. GPS и сжатие нельзя прервать в браузере,
+// поэтому сверяем сигнал перед применением результата, в том числе при ошибке.
+export function photoTasks() {
+  let active: AbortController | null = null;
+  const cancel = () => {
+    active?.abort();
+    active = null;
+  };
+  const begin = () => {
+    cancel();
+    active = new AbortController();
+    return active.signal;
+  };
+  return {
+    cancel,
+    async prepare(file: File, show: (prepared: Prepared) => void, fail: (error: unknown) => void) {
+      const signal = begin();
+      try {
+        const prepared = await prepareForUpload(file);
+        if (!signal.aborted) show(prepared);
+      } catch (error) {
+        if (!signal.aborted) fail(error);
+      }
+    },
+    locate(update: (pin: PhotoPin) => void) {
+      const signal = begin();
+      update({ kind: "requesting" });
+      try {
+        if (!navigator.geolocation) return update({ kind: "unavailable" });
+        navigator.geolocation.getCurrentPosition(
+          async ({ coords: { latitude: lat, longitude: lng } }) => {
+            if (signal.aborted) return;
+            const coords = { lat, lng };
+            if (!validLocation(coords)) return update({ kind: "unavailable" });
+            const point = { kind: "ready", source: "device", coords } as const;
+            update(point);
+            try {
+              const r = await fetch(`/api/geocode?lat=${lat}&lng=${lng}`, { signal, cache: "no-store" });
+              if (!r.ok || signal.aborted) return;
+              const { address } = await r.json();
+              if (!signal.aborted && typeof address === "string" && address.trim()) update({ ...point, address });
+            } catch { /* Адрес необязателен. Координаты уже выбраны. */ }
+          },
+          ({ code }) => {
+            if (!signal.aborted) update({ kind: code === 1 ? "denied" : code === 3 ? "timeout" : "unavailable" });
+          },
+          { enableHighAccuracy: false, timeout: 8000, maximumAge: 0 }
+        );
+      } catch {
+        if (!signal.aborted) update({ kind: "unavailable" });
+      }
+    },
+  };
+}
+
+export function photoPayload(file: Prepared, pin: PhotoPin) {
+  // Удалённая метка из EXIF не должна вернуться при отправке.
+  return {
+    prepared: { ...file, coords: pin.kind === "ready" ? pin.coords : null },
+    address: pin.kind === "ready" ? pin.address ?? null : null,
+  };
+}
+
+const hints = {
+  idle: "Метка на карте необязательна.",
+  requesting: "Ищем точку. Можно отправить фото без неё.",
+  denied: "Нет доступа к геолокации. Разрешите её в настройках или отправьте фото без метки.",
+  unavailable: "Геолокация недоступна. Можно отправить фото без метки.",
+  timeout: "Не удалось определить точку вовремя. Можно отправить фото без метки.",
+};
 
 interface PhotoFormProps {
   onDone: () => void;
 }
 
 export function PhotoForm({ onDone }: PhotoFormProps) {
-  const { data: trip } = useTrip();
   const tripId = useCurrentTripId();
   const { data: session } = useAuth();
-  const userId = (session?.user as { id?: string } | undefined)?.id || "";
+  const userId = session?.user?.id ?? "";
+  return <PhotoSelection key={`${userId}:${tripId}`} userId={userId} tripId={tripId} onDone={onDone} />;
+}
+
+function PhotoSelection({ onDone, userId, tripId }: PhotoFormProps & { userId: string; tripId: string }) {
+  const { data: trip } = useTrip();
   const snap = useUploadQueue();
   // Невыбранный до конца выбор из галереи (в т.ч. восстановленный после закрытия приложения):
   // шит открывается сразу на нём, а не на пустых кнопках
@@ -40,15 +117,11 @@ export function PhotoForm({ onDone }: PhotoFormProps) {
   // Подготовленный кадр: сжатая копия + превью + EXIF + sha256 (одним проходом, как в очереди)
   const [prepared, setPrepared] = useState<Prepared | null>(null);
   const [caption, setCaption] = useState("");
-  const [dayId, setDayId] = useState("");
-  const [geoStatus, setGeoStatus] = useState<GeoStatus>("idle");
-  const [geoCoords, setGeoCoords] = useState<GeoCoords | null>(null);
-  const [geoAddress, setGeoAddress] = useState<string | null>(null);
-  // Откуда взялись координаты: EXIF честнее устройства (вечерний батч из
-  // галереи иначе получает гео отеля), источник виден пользователю в чипе
-  const [geoSource, setGeoSource] = useState<"exif" | "device" | null>(null);
-  // Сжатие фото — единственная тяжёлая часть пути; гео больше не блокирует
-  // превью и submit (раньше спиннер висел до 8с в ожидании координат, аудит 2026-10-06)
+  const [selectedDay, setDayId] = useState("");
+  const dayId = selectedDay && trip?.days.some(d => d.id === selectedDay) ? selectedDay
+    : trip?.days.find(d => d.dayNumber === trip.currentDayNumber)?.id ?? trip?.days[0]?.id ?? "";
+  const [tasks] = useState(photoTasks);
+  const [pin, setPin] = useState<PhotoPin>({ kind: "idle" });
   const [processing, setProcessing] = useState(false);
   // Кадр отдан очереди и шит уезжает вниз: пока идёт exit-анимация, показываем «готово»,
   // а не мигаем стартовым экраном с кнопками «Снять / Из галереи»
@@ -57,117 +130,46 @@ export function PhotoForm({ onDone }: PhotoFormProps) {
     setClosing(true);
     onDone();
   };
-  const geoPromiseRef = useRef<Promise<GeoCoords | null> | null>(null);
-  const addressKeyRef = useRef<string | null>(null);
-
-  // Sync day when trip loads (was stuck empty after open)
-  useEffect(() => {
-    if (!trip?.days?.length) return;
-    if (dayId && trip.days.some((d) => d.id === dayId)) return;
-    const today =
-      trip.days.find((d) => d.dayNumber === trip.currentDayNumber)?.id ??
-      trip.days[0]?.id ??
-      "";
-    setDayId(today);
-  }, [trip, dayId]);
-
-  // Гео запрашиваем сразу при открытии формы: пока юзер снимает фото,
-  // разрешение уже получено и координаты готовы — местоположение подтягивается
-  // «само», без ожидания поверх превью. Промис кэшируется, повторных запросов нет
-  // (maximumAge сглаживает повторные монтирования формы).
-  const requestGeo = (): Promise<GeoCoords | null> => {
-    if (geoPromiseRef.current) return geoPromiseRef.current;
-    if (typeof navigator === "undefined" || !navigator.geolocation) return Promise.resolve(null);
-    setGeoStatus("requesting");
-    const p = new Promise<GeoCoords | null>((resolve) => {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-          setGeoCoords(coords);
-          setGeoStatus("granted");
-          setGeoSource((s) => s ?? "device");
-          resolve(coords);
-        },
-        () => {
-          setGeoStatus("denied");
-          resolve(null);
-        },
-        { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
-      );
-    });
-    geoPromiseRef.current = p;
-    return p;
+  const clearLocation = () => {
+    tasks.cancel();
+    setPin({ kind: "idle" });
+  };
+  const clearPreview = () => {
+    clearLocation();
+    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+    previewUrlRef.current = null;
+    setPrepared(null);
+    setPreview(null);
+    setProcessing(false);
   };
 
-  useEffect(() => {
-    void requestGeo();
-  }, []);
-
-  // Адрес — чисто косметика на карте, догружается в фоне один раз на точку
-  useEffect(() => {
-    if (geoStatus !== "granted" || !geoCoords) return;
-    const key = `${geoCoords.lat.toFixed(5)},${geoCoords.lng.toFixed(5)}`;
-    if (addressKeyRef.current === key) return;
-    addressKeyRef.current = key;
-    fetch(`/api/geocode?lat=${geoCoords.lat}&lng=${geoCoords.lng}`)
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.address) setGeoAddress(data.address);
-      })
-      .catch(() => {
-        // адрес опционален — координаты уже сохранятся
-      });
-  }, [geoStatus, geoCoords]);
-
-  const onFile = async (f: File) => {
+  const onFile = (file: File) => {
+    clearPreview();
     setProcessing(true);
-    try {
-      // GPS и дата съёмки из EXIF точнее текущего положения — приоритетнее
-      // устройства; сервер EXIF выпиливает, читаем здесь (см. lib/photo-exif)
-      const p = await prepareForUpload(f);
-      if (p.coords) {
-        geoPromiseRef.current = Promise.resolve(p.coords);
-        setGeoCoords(p.coords);
-        setGeoStatus("granted");
-        setGeoSource("exif");
-        toast.success("📍 Координаты из фото");
-      }
-
-      if (previewUrlRef.current) {
-        URL.revokeObjectURL(previewUrlRef.current);
-      }
-      const previewUrl = URL.createObjectURL(p.file);
+    return tasks.prepare(file, (next) => {
+      const previewUrl = URL.createObjectURL(next.file);
       previewUrlRef.current = previewUrl;
       setPreview(previewUrl);
-      setPrepared(p);
-    } catch (e) {
-      console.error("Photo processing error:", e);
-      const msg =
-        e instanceof ImageCompressError
-          ? e.message
-          : "Недостаточно памяти для обработки. Попробуйте фото меньшего размера или JPEG";
-      toast.error(msg);
-      clearPreview();
-    } finally {
+      setPrepared(next);
+      if (next.coords && validLocation(next.coords)) {
+        setPin({ kind: "ready", coords: next.coords, source: "exif" });
+      }
       setProcessing(false);
-      // Allow re-selecting the same file
-      if (cameraRef.current) cameraRef.current.value = "";
-      if (galleryRef.current) galleryRef.current.value = "";
-    }
+    }, (error) => {
+      toast.error(error instanceof ImageCompressError
+        ? error.message
+        : "Не удалось обработать фото. Попробуйте снимок меньшего размера или JPEG.");
+      clearPreview();
+    });
   };
 
-  useEffect(() => {
-    return () => {
-      if (previewUrlRef.current) {
-        URL.revokeObjectURL(previewUrlRef.current);
-      }
-    };
-  }, []);
+  useEffect(() => () => {
+    tasks.cancel();
+    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+  }, [tasks]);
 
-  // Оптимистичная отправка: кадр уходит в фоновую очередь и шит закрывается сразу, не
-  // дожидаясь ответа сервера. Сбой сети или закрытие приложения его не потеряют —
-  // очередь хранится на устройстве и доотправит кадр сама
-  const submit = async () => {
+  // Фиксируем только уже выбранную метку. Отправка не ждёт ни GPS, ни адреса.
+  const submit = () => {
     if (!prepared || !dayId) {
       toast.error(!dayId ? "Выберите день" : "Выберите фото");
       return;
@@ -181,49 +183,21 @@ export function PhotoForm({ onDone }: PhotoFormProps) {
       toast.info("Это фото уже в поездке");
       return;
     }
-    setProcessing(true);
-    // Гео стартовало при открытии формы и обычно уже готово; если ещё нет —
-    // короткое окно ожидания, но не блокируем загрузку фото координатами
-    let coords = geoCoords;
-    if (!coords && (geoStatus === "requesting" || geoStatus === "idle")) {
-      coords = await Promise.race([
-        requestGeo(),
-        new Promise<null>((r) => setTimeout(() => r(null), 2000)),
-      ]);
-    }
     const queued = queue.addPrepared({
-      userId,
-      tripId,
-      dayId,
+      userId, tripId, dayId,
       name: `photo-${Date.now()}.jpg`,
-      prepared: { ...prepared, coords: coords ?? prepared.coords },
+      ...photoPayload(prepared, pin),
       caption,
-      address: coords && geoAddress ? geoAddress : null,
     });
     if (!queued) {
-      setProcessing(false);
       toast.error("Сменился аккаунт. Выберите фото заново.");
       return;
     }
-    toast.info("Фото в очереди", { id: "upload-result" });
-    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
-    previewUrlRef.current = null;
-    setPrepared(null);
-    setPreview(null);
+    clearPreview();
     setCaption("");
-    setProcessing(false);
+    toast.info("Фото в очереди", { id: "upload-result" });
     finish();
   };
-
-  const clearPreview = () => {
-    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
-    previewUrlRef.current = null;
-    setPrepared(null);
-    setPreview(null);
-    setGeoSource(null);
-  };
-
-  const busy = processing;
 
   if (closing) {
     return (
@@ -261,6 +235,7 @@ export function PhotoForm({ onDone }: PhotoFormProps) {
           if (!list.length) return;
           if (list.length === 1 && !stagedBatchId) void onFile(list[0]);
           else if (userId && tripId) {
+            clearPreview();
             // Пачка (или дописывание в уже начатый выбор): подготовка стартует сразу, в фоне
             const queued = getUploadQueue().stage({ userId, tripId, files: list, batchId: stagedBatchId ?? undefined });
             if (!queued) toast.error("Сменился аккаунт. Выберите фото заново.");
@@ -280,14 +255,6 @@ export function PhotoForm({ onDone }: PhotoFormProps) {
           {preview ? (
             <div className="relative rounded-xl overflow-hidden border border-border">
               <img src={preview} alt="Выбранное фото" className="w-full max-h-60 object-cover" />
-              {processing && (
-                <div className="absolute inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center">
-                  <div className="flex flex-col items-center gap-2 text-white">
-                    <Loader2 className="size-8 animate-spin" />
-                    <span className="text-xs">Сжимаем фото…</span>
-                  </div>
-                </div>
-              )}
               <button
                 type="button"
                 onClick={clearPreview}
@@ -323,28 +290,30 @@ export function PhotoForm({ onDone }: PhotoFormProps) {
             </div>
           )}
 
-          {/* Статус гео — отдельной строкой под превью, не поверх фото */}
-          {geoStatus === "requesting" && (
-            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground px-1">
-              <Loader2 className="size-3 animate-spin" /> Определяем местоположение…
-            </div>
-          )}
-          {geoStatus === "granted" && (
-            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground px-1 truncate">
-              <MapPin className="size-3 shrink-0 text-emerald-500" />
-              <span className="truncate">
-                {geoSource === "exif"
-                  ? `Из фото: ${geoAddress ? geoAddress.slice(0, 55) : "точка съёмки"}`
-                  : geoAddress
-                    ? geoAddress.slice(0, 60) + (geoAddress.length > 60 ? "…" : "")
-                    : "Местоположение поймано"}
-              </span>
-            </div>
-          )}
-          {geoStatus === "denied" && (
-            <div className="flex items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400 px-1">
-              <MapPin className="size-3 shrink-0" />
-              Геолокация выключена — фото будет без метки на карте
+          {prepared && (
+            <div className="flex flex-wrap items-center gap-x-2 rounded-xl bg-muted/50 px-3 py-1 text-xs">
+              <div role="status" className="min-w-0 flex-1 basis-36 py-1 leading-relaxed text-muted-foreground">
+                {pin.kind === "ready" ? <>
+                  <span className="flex items-center gap-1 font-medium text-foreground">
+                    <MapPin className="size-3.5 text-emerald-600" aria-hidden />
+                    {pin.source === "exif" ? "Метка из фото" : "Метка с устройства"}
+                  </span>
+                  <span className="line-clamp-2 [overflow-wrap:anywhere]">
+                    {pin.address || `${pin.coords.lat.toFixed(5)}, ${pin.coords.lng.toFixed(5)}`}
+                  </span>
+                </> : hints[pin.kind]}
+              </div>
+              {pin.kind === "ready" || pin.kind === "requesting" ? (
+                <button type="button" onClick={clearLocation} className="min-h-11 px-1 text-sm font-medium text-primary">
+                  {pin.kind === "ready" ? "Убрать метку" : "Отменить"}
+                </button>
+              ) : (
+                <button type="button" onClick={() => tasks.locate(setPin)}
+                  className="inline-flex min-h-11 items-center gap-1 px-1 text-sm font-medium text-primary">
+                  <MapPin aria-hidden className="size-4" />
+                  {pin.kind === "idle" ? "Моё местоположение" : "Повторить"}
+                </button>
+              )}
             </div>
           )}
 
@@ -370,10 +339,10 @@ export function PhotoForm({ onDone }: PhotoFormProps) {
             <button
               type="button"
               onClick={submit}
-              disabled={!prepared || !dayId || busy}
+              disabled={!prepared || !dayId || processing}
               className="w-full rounded-xl bg-primary text-primary-foreground py-3.5 text-base font-medium flex items-center justify-center gap-2 disabled:opacity-50 min-h-[48px] transition-transform active:scale-[0.98]"
             >
-              {busy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
+              {processing ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
               {processing ? "Обработка…" : "Добавить фото"}
             </button>
           </StickySubmit>

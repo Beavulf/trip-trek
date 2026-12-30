@@ -160,8 +160,12 @@ export function useWebSocket(tripId: string) {
     };
 
     // Real-time events → invalidate queries
+    socket.on("ideas:updated", (data: { tripId: string }) => {
+      if (data.tripId === tripId) invalidateDebounced(["ideas", tripId]);
+    });
+
     socket.on("place:updated", (data: { tripId: string }) => {
-      if (data.tripId === tripId) invalidateDebounced(["route"], ["trip"]);
+      if (data.tripId === tripId) invalidateDebounced(["route"], ["trip"], ["ideas", tripId]);
     });
 
     socket.on("place:created", (data: { tripId: string }) => {
@@ -169,7 +173,7 @@ export function useWebSocket(tripId: string) {
     });
 
     socket.on("place:deleted", (data: { tripId: string }) => {
-      if (data.tripId === tripId) invalidateDebounced(["route"], ["trip"]);
+      if (data.tripId === tripId) invalidateDebounced(["route"], ["trip"], ["ideas", tripId]);
     });
 
     socket.on("photo:added", (data: { tripId: string }) => {
@@ -267,6 +271,7 @@ export function useWebSocket(tripId: string) {
     socket.on("trip:updated", (data: { tripId: string; membershipChanged?: boolean }) => {
       if (data.tripId !== tripId) return;
       if (data.membershipChanged) {
+        void qc.invalidateQueries({ queryKey: ["ideas", tripId] });
         void qc.invalidateQueries({ queryKey: ["trip", tripId] });
         void qc.invalidateQueries({ queryKey: ["trips"] });
         void qc.invalidateQueries({ queryKey: ["trip-bans", tripId] });

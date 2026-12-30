@@ -11,6 +11,7 @@ import { tripRangeKeys } from "@/lib/trip-days";
 import { cn } from "@/lib/utils";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { OfflineExpenses } from "./OfflineExpenses";
+import { Tickets } from "../tickets";
 import { TravelPackCard } from "./TravelPackCard";
 import { ChecklistSection } from "./ChecklistSection";
 import { ReferenceSection } from "./ReferenceSection";
@@ -52,6 +53,7 @@ export function InfoPanel() {
   const role = trip?.participants.find(p => p.id === myId)?.role;
   const canEdit = !tripError && (role === "owner" || role === "member");
   const packCard = myId && <>
+    <Tickets tripId={tripId} userId={myId} />
     <OfflineExpenses user={myId} trip={tripId} online={online} currency={trip?.settings.currency} editable={trip ? canEdit : undefined} />
     <TravelPackCard key={`${myId}:${tripId}`} tripId={tripId} userId={myId} canEdit={canEdit} online={online} today={today} />
   </>;

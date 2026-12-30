@@ -1,8 +1,11 @@
 "use client";
 
 import { CheckCircle2, ChevronRight, MapPin, MapPinned, Route } from "lucide-react";
+import { clockLabel } from "@/lib/day-schedule";
 import { timeLabel } from "@/lib/time-of-day";
 import type { NextStep } from "./dashboard-plan";
+
+import { PlaceActions } from "./RoadActions";
 
 interface NextPlaceProps {
   step: NextStep;
@@ -15,7 +18,7 @@ export function NextPlaceWidget({ step, onOpen, canEdit, before }: NextPlaceProp
   const hasDay = "dayNumber" in step;
   const Icon = step.kind === "next" ? MapPin : step.kind === "complete" ? CheckCircle2 : step.kind === "no-days" ? Route : MapPinned;
   const label = step.kind === "next"
-    ? [before ? "Первое место" : "Следующее место", "День " + step.dayNumber, step.city, timeLabel(step.place.timeOfDay)].filter(Boolean).join(" · ")
+    ? [before ? "Первое место" : "Следующее место", "День " + step.dayNumber, step.city, step.place.startMinute != null ? clockLabel(step.place.startMinute) : timeLabel(step.place.timeOfDay)].filter(Boolean).join(" · ")
     : "Маршрут";
   const title =
     step.kind === "next" ? step.place.name :
@@ -29,10 +32,11 @@ export function NextPlaceWidget({ step, onOpen, canEdit, before }: NextPlaceProp
     step.kind === "missed" ? "Посмотреть места без отметки за день " + step.dayNumber : "Открыть маршрут по дням";
 
   return (
+    <section className="rounded-2xl border bg-card">
     <button
       type="button"
       onClick={() => onOpen(hasDay ? step.dayNumber : null)}
-      className="group flex w-full items-center gap-3 rounded-2xl border bg-card p-4 text-left transition-colors hover:border-primary/40 sm:p-5"
+      className="group flex w-full items-center gap-3 rounded-2xl p-4 text-left transition-colors hover:bg-accent/40 sm:p-5"
     >
       <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
         <Icon className="size-5" aria-hidden />
@@ -44,5 +48,7 @@ export function NextPlaceWidget({ step, onOpen, canEdit, before }: NextPlaceProp
       </span>
       <ChevronRight className="size-5 shrink-0 text-muted-foreground group-hover:text-primary" aria-hidden />
     </button>
+    {step.kind === "next" && <PlaceActions place={step.place} />}
+    </section>
   );
 }

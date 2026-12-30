@@ -16,6 +16,8 @@ import { NextPlaceWidget } from "./NextPlaceWidget";
 import { DashboardSkeleton } from "./DashboardSkeleton";
 import { DailyTip } from "./DashboardWidgets";
 import { RouteRail } from "./RouteRail";
+import { PlanChanges } from "./PlanChanges";
+import { Tonight } from "./RoadActions";
 import { TodayList } from "./TodayList";
 import { TripFinale } from "./trip-finale";
 import { overviewPeriod, pickNextStep, requiresFreshAccess } from "./dashboard-plan";
@@ -120,6 +122,9 @@ export function Dashboard() {
         </div>
       )}
       <DashboardHero trip={trip} day={day} period={period} dayNumber={dayNumber} canInvite={canInvite} canEdit={canEdit} canEditDates={canEdit && role === "owner"} />
+      {session?.user?.id && role && !summaryFailed && !routeFailed && route.data && (
+        <PlanChanges days={route.data} user={session.user.id} trip={tripId} onOpen={openDay} />
+      )}
 
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.8fr)_minmax(20rem,1fr)] lg:gap-5">
         <div className="min-w-0 space-y-4">
@@ -144,6 +149,7 @@ export function Dashboard() {
               onOpen={() => openDay(dayNumber)}
             />
           )}
+          {period.phase === "during" && <Tonight today={today} />}
           <RouteRail trip={trip} dayNumber={dayNumber} isAfter={isAfter} onOpen={openDay} />
         </div>
         <div className="min-w-0 space-y-4">

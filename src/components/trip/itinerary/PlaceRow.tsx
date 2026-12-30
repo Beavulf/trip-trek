@@ -1,5 +1,7 @@
 "use client";
 
+import { clockLabel } from "@/lib/day-schedule";
+
 import {
   CheckCircle2,
   Circle,
@@ -104,6 +106,7 @@ export function PlaceRow({ place, accentColor, currency, hideTime = false, canEd
             onClick={onOpen}
           >
             <span className="mr-1 sm:hidden" aria-hidden="true">{meta?.emoji}</span>
+            {place.startMinute != null && <span className="mr-1.5 font-semibold tabular-nums text-primary">{clockLabel(place.startMinute)}</span>}
             <span>{place.name}</span>
           </button>
           {/* Адрес */}

@@ -1,8 +1,11 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import type { HealthSnapshot } from "@/lib/client-health";
 
 export interface AdminStats {
+  clientHealth?: HealthSnapshot;
+  activation?: { created: number; place: number; day: number; company: number };
   users: number;
   usersNew7d: number;
   premium: number;
@@ -24,6 +27,7 @@ export interface AdminStats {
     byKind: Record<string, { bytes: number; files: number }>;
   };
   health: {
+    residentBytes?: number;
     dbLatencyMs: number;
     ai: { source: "user" | "admin" | "env" | "none"; baseUrl: string | null; model: string | null };
     /** Диск с фото и базой; null — прочитать не удалось */

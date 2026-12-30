@@ -5,16 +5,15 @@ import { Pencil, Check, X, CalendarDays, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { cn, plural } from "@/lib/utils";
 import { budgetMeter } from "@/lib/budget/overview";
+import type { BudgetForecast } from "@/lib/budget/forecast";
 import { moneyExact, moneyWhole } from "@/lib/budget/format";
 import { useCurrentTripId, useUpdateTripBudget } from "@/hooks/use-trip";
 import { BudgetMeter } from "./BudgetMeter";
 
 interface BudgetHeroProps {
-  totalSpent: number;
+  forecast: BudgetForecast;
   totalBudget: number;
   currencySymbol?: string;
-  /** Сколько дней поездки осталось (включая сегодня). null — темп не показываем */
-  daysLeft?: number | null;
   /** Зритель деньги не правит: карандаш скрыт */
   canEdit?: boolean;
   /** Откуда общий бюджет: "members" — сумма личных бюджетов участников (см. /api/trip) */
@@ -32,10 +31,9 @@ interface BudgetHeroProps {
 // Шапка отвечает на три вопроса: сколько потратили, сколько потратил я и что с долгами.
 // Цвета темнее брендового оранжевого: белый мелкий текст на orange-500 не набирает и 3:1.
 export function BudgetHero({
-  totalSpent,
+  forecast,
   totalBudget,
   currencySymbol: sym = "$",
-  daysLeft = null,
   canEdit = true,
   budgetSource = "trip",
   onEditMembers,
@@ -80,10 +78,10 @@ export function BudgetHero({
     if (!saving.current) setEditing(false);
   };
 
-  const hasBudget = totalBudget > 0;
+  const totalSpent = forecast.spent;
   const meter = budgetMeter(totalSpent, totalBudget);
+  const hasBudget = meter.state !== "none";
   const over = meter.state === "over";
-  const showPace = daysLeft !== null && daysLeft >= 1 && meter.remaining > 0 && hasBudget;
   // Общий бюджет = сумма личных: правка общего поля ничего бы не изменила (число считается из
   // участников), поэтому карандаш ведёт в их бюджеты
   const fromMembers = budgetSource === "members" && !!onEditMembers;
@@ -101,8 +99,8 @@ export function BudgetHero({
         <div className="min-w-0">
           <div className="text-sm font-medium text-white/90">Потрачено</div>
           <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-            <span className="text-[2.625rem] font-bold leading-none tracking-tight tabular-nums [overflow-wrap:anywhere]" title={moneyExact(sym, totalSpent)}>
-              {moneyWhole(sym, totalSpent)}
+            <span className="text-[clamp(2rem,9vw,2.625rem)] font-bold leading-none tracking-tight tabular-nums [overflow-wrap:anywhere]">
+              {amount(sym, totalSpent)}
             </span>
             {editing && canEdit ? (
               <span className="flex items-center gap-1.5">
@@ -136,7 +134,7 @@ export function BudgetHero({
                 </button>
               </span>
             ) : (
-              hasBudget && <span className="text-lg font-medium text-white/90 tabular-nums">из {moneyWhole(sym, totalBudget)}</span>
+              hasBudget && <span className="text-lg font-medium text-white/90 tabular-nums [overflow-wrap:anywhere]">из {amount(sym, totalBudget)}</span>
             )}
           </div>
         </div>
@@ -161,25 +159,18 @@ export function BudgetHero({
             fillClassName="bg-white"
             overClassName="bg-amber-300"
           />
-          <div className="mt-2 flex items-center justify-between gap-3 text-sm">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm [overflow-wrap:anywhere]">
             <span className="text-white/90 tabular-nums">{meter.percent}% бюджета</span>
             {over ? (
               <span className="rounded-full bg-white px-2.5 py-0.5 font-semibold text-red-700 tabular-nums">
-                Перерасход {moneyWhole(sym, meter.overBy)}
+                Перерасход {amount(sym, meter.overBy)}
               </span>
             ) : (
-              <span className="font-semibold tabular-nums">Осталось {moneyWhole(sym, meter.remaining)}</span>
+              <span className="font-semibold tabular-nums">Осталось {amount(sym, meter.remaining)}</span>
             )}
           </div>
-          {showPace && (
-            <div className="mt-1.5 flex items-center gap-1.5 text-xs text-white/90 tabular-nums">
-              <CalendarDays className="size-3.5 shrink-0" aria-hidden="true" />
-              Можно тратить {moneyWhole(sym, Math.floor(meter.remaining / daysLeft!))} в день, ещё {daysLeft}{" "}
-              {plural(daysLeft!, "день", "дня", "дней")}
-            </div>
-          )}
           {fromMembers && !editing && (
-            <p className="mt-1.5 text-xs text-white/85">Бюджет: сумма бюджетов участников</p>
+            <p className="mt-1.5 text-xs text-white/85">Общий бюджет складывается из личных</p>
           )}
         </>
       ) : (
@@ -195,6 +186,8 @@ export function BudgetHero({
         )
       )}
 
+      <Outlook value={forecast} sym={sym} remaining={meter.remaining} />
+
       {(me || debts) && (
         <div className={cn("mt-4 grid divide-x divide-white/15 rounded-2xl bg-black/20", me && debts ? "grid-cols-2" : "grid-cols-1")}>
           {me && <MyShare me={me} sym={sym} />}
@@ -202,6 +195,63 @@ export function BudgetHero({
         </div>
       )}
     </section>
+  );
+}
+
+// В дневном ориентире даже несколько центов могут изменить итог поездки.
+const amount = (sym: string, value: number) => Number.isInteger(value) ? moneyWhole(sym, value) : moneyExact(sym, value);
+
+function Outlook({ value, sym, remaining }: { value: BudgetForecast; sym: string; remaining: number }) {
+  const money = (v: number) => amount(sym, v);
+  const pace = (v: number) => v > 0 ? money(v) : `меньше ${money(0.01)}`;
+  let line: React.ReactNode = null;
+  if (value.phase === "finished" && value.average !== null && value.spent > 0) {
+    line = <>Поездка завершена · в среднем {pace(value.average)} в день</>;
+  }
+  if (value.phase === "before" && value.daily !== null && remaining > 0) {
+    line = <>Ориентир на поездку · {pace(value.daily)} в день{value.spent > 0 && " с учётом предоплат"}</>;
+  }
+  if (value.phase === "active" && value.daily !== null && value.todayLeft !== null && (remaining > 0 || value.daily > 0)) {
+    if (value.daysLeft === 1) {
+      line = <>Последний день · сегодня потратили {money(value.todaySpent)}</>;
+    } else if (value.todaySpent === 0) {
+      line = <>Ориентир · {pace(value.daily)} в день на оставшиеся {value.daysLeft} {plural(value.daysLeft, "день", "дня", "дней")}</>;
+    } else {
+      line = <>Сегодня {money(value.todaySpent)} из {money(value.daily)}
+        {value.todayLeft > 0 ? ` · ещё ${money(value.todayLeft)}`
+          : value.tomorrow !== null ? ` · дальше ${pace(value.tomorrow)} в день`
+          : value.todayLeft === 0 ? " · дневной ориентир исчерпан" : null}</>;
+    }
+  }
+  const showProjection = value.phase === "active" && value.estimate !== null && value.average !== null;
+  if (!line && !showProjection) return null;
+  return (
+    <div className="mt-3 border-t border-white/25 pt-2 text-sm tabular-nums [overflow-wrap:anywhere]">
+      {line && <div className="flex items-start gap-2">
+        <CalendarDays className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <span>{line}</span>
+      </div>}
+      {showProjection && (
+        <details className="group -mb-1">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg py-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 [&::-webkit-details-marker]:hidden">
+            <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <strong className="font-semibold">Прогноз к концу поездки ≈ {money(value.estimate)}</strong>
+              {value.difference !== null && <span className="text-xs">
+                {value.difference > 0 ? `На ${money(value.difference)} сверх бюджета`
+                  : value.difference < 0 ? `Запас ${money(-value.difference)}` : "Ровно по бюджету"}
+              </span>}
+            </span>
+            <ChevronDown aria-hidden className="size-4 shrink-0 group-open:rotate-180 motion-safe:transition-transform" />
+          </summary>
+          <p className="pb-2 text-xs leading-relaxed text-white/95">
+            За {value.elapsed} {plural(value.elapsed, "полный день", "полных дня", "полных дней")} в пути
+            в среднем ушло {pace(value.average)} в день. Ожидаем такой же расход до конца поездки.
+            Если сегодня потратили больше, учитываем всю сумму. Предоплаты считаем один раз, переводы пропускаем.
+            {value.daily !== null && remaining > 0 && " Для дневного ориентира делим утренний остаток на все дни до конца поездки, включая сегодня."}
+          </p>
+        </details>
+      )}
+    </div>
   );
 }
 

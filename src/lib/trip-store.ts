@@ -29,11 +29,6 @@ export type TripTab =
 
 interface TripState {
   activeTab: TripTab;
-  // Карта хоть раз открывалась в этой сессии: после этого page.tsx держит её
-  // смонтированной (прячет display:none при уходе), чтобы возврат на вкладку был
-  // мгновенным. Транзиентное (не в persist): после перезагрузки страницы карта
-  // честно строится заново при первом заходе.
-  mapEverOpened: boolean;
   // Возврат через навигацию отличается от ссылки на конкретный день или раздел.
   resumeTab: boolean;
   setActiveTab: (t: TripTab, resume?: boolean) => void;
@@ -91,7 +86,6 @@ export const useTripStore = create<TripState>()(
   persist(
     (set) => ({
       activeTab: "dashboard",
-      mapEverOpened: false,
       quickAddOpen: false,
       quickAddMode: null,
       setQuickAddOpen: (v) =>
@@ -109,7 +103,7 @@ export const useTripStore = create<TripState>()(
       setFeedbackOpen: (v) => set((st) => (st.feedbackOpen === v ? st : { feedbackOpen: v, feedbackId: v ? st.feedbackId : null })),
       resumeTab: false,
       setActiveTab: (t, resumeTab = false) =>
-        set((s) => ({ activeTab: t, resumeTab, mapEverOpened: s.mapEverOpened || t === "map" })),
+        set({ activeTab: t, resumeTab }),
       currentUserId: null,
       setCurrentUserId: (id) => set({ currentUserId: id }),
       selectedDay: null,

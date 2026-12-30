@@ -2,6 +2,7 @@
 
 import { useState, useMemo, useEffect } from "react";
 import { launchFetch } from "@/lib/launch-fetch";
+import { offlineGeneration, syncTicketTrips } from "@/lib/offline-copy";
 import { closeThenNavigate } from "@/lib/back-stack";
 import { useDialogA11y } from "@/hooks/use-dialog-a11y";
 import { MobileBottomSheet } from "./mobile-bottom-sheet";
@@ -84,9 +85,12 @@ export function tripListOptions(userId?: string) {
   return queryOptions({
     queryKey: ["trips", userId],
     queryFn: async () => {
+      const started = offlineGeneration();
       const r = await launchFetch("/api/trips");
       if (!r.ok) throw new Error("Не удалось загрузить поездки");
-      return r.json() as Promise<TripCard[]>;
+      const trips: TripCard[] = await r.json();
+      if (userId && started === offlineGeneration()) syncTicketTrips(userId, trips);
+      return trips;
     },
     enabled: !!userId,
   });
@@ -708,7 +712,7 @@ interface TripCard {
   totalDays: number;
   status: string;
   myRole?: string;
-  members: { displayName: string; emoji: string; color: string }[];
+  members: { userId?: string; displayName: string; emoji: string; color: string }[];
   _count?: { places: number; photos: number; expenses: number; journals: number };
 }
 

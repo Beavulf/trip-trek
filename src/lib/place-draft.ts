@@ -20,6 +20,29 @@ export interface PlaceDraft {
   dayId: string;
 }
 
+type DraftField = Exclude<keyof PlaceDraft, "dayId">;
+export type PlaceExpected = Partial<Pick<Place, DraftField | "notes">>;
+
+/** Ожидаемые значения берём из исходного места. В форме null уже превращён в "". */
+export function placeEdit(base: Place, draft: PlaceDraft, current?: Place | null) {
+  const patch = diffPlaceDraft(draftFromPlace(base), draft);
+  const fields = Object.keys(patch) as DraftField[];
+  const snapshot = current ?? base;
+  const expected: PlaceExpected = Object.fromEntries(fields.map((key) => [key, snapshot[key]]));
+  // Если кто-то сдвинул только одну координату, выбираем точку целиком.
+  const conflicts = fields.filter((key) =>
+    key === "lat" || key === "lng"
+      ? base.lat !== snapshot.lat || base.lng !== snapshot.lng
+      : base[key] !== snapshot[key],
+  );
+  // При принятии чужой версии оставляем свои независимые правки в форме.
+  const merged = draftFromPlace(snapshot);
+  for (const key of fields) {
+    if (!conflicts.includes(key)) Object.assign(merged, { [key]: draft[key] });
+  }
+  return { patch, expected, conflicts, merged };
+}
+
 export function draftFromPlace(place: Place, dayId?: string): PlaceDraft {
   return {
     name: place.name,

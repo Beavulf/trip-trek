@@ -4,7 +4,8 @@ import { useHeaderDay } from "@/hooks/trip/use-header-day";
 import { useTrip, useCurrentTripId } from "@/hooks/use-trip";
 import { useTripStore, type TripTab } from "@/lib/trip-store";
 import { cn, haptic } from "@/lib/utils";
-import { AnimatePresence, useReducedMotion } from "framer-motion";
+import { useTripLook } from "@/hooks/trip/use-trip-look";
+import { AnimatePresence, MotionConfig, useReducedMotion } from "framer-motion";
 import {
   LayoutDashboard,
   ChevronLeft,
@@ -184,6 +185,7 @@ export function AppShell({ children, onTabIntent }: { children: ReactNode; onTab
   // Фоновая очередь загрузки фото: поднимается с входом пользователя, доотправляет то, что не
   // успело уйти до закрытия приложения, и держит связь с жизненным циклом страницы (сворачивание,
   // сеть). Живёт в оболочке, а не в шите — закрытие шита загрузку не трогает
+  const { look } = useTripLook();
   const sessionUserId = (session?.user as { id?: string } | undefined)?.id;
   useEffect(() => {
     if (!sessionUserId) return;
@@ -238,7 +240,8 @@ export function AppShell({ children, onTabIntent }: { children: ReactNode; onTab
       : "нет активной поездки";
 
   return (
-    <div className="trip-shell min-h-dvh flex flex-col bg-background relative">
+    <MotionConfig reducedMotion={look.calm ? "always" : "user"}>
+    <div data-landscape={look.landscape} data-calm={look.calm} className="trip-shell min-h-dvh flex flex-col bg-background relative">
       <div
         className="fixed inset-0 pointer-events-none opacity-[0.03]"
         style={{
@@ -380,6 +383,7 @@ export function AppShell({ children, onTabIntent }: { children: ReactNode; onTab
       )}
       <PWAUpdateNotification />
     </div>
+    </MotionConfig>
   );
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { library, loadTrip, ownerId, prepareFullTrip, readCopy, removeCopy, storeCopy } from "../../mobile/client/data";
+import { library, loadTrip, ownerId, prepareFullTrip, readCopy, removeCopy, returnList, storeCopy, TemporaryTripError } from "../../mobile/client/data";
 
 function memory() {
   const values: Record<string, string> = {};
@@ -165,7 +165,7 @@ describe("мобильная библиотека", () => {
     expect(await library(signal())).toEqual(expected);
     vi.stubGlobal("navigator", { onLine: false });
     expect(await library(signal())).toEqual(expected);
-    expect(api).toHaveBeenCalledTimes(6);
+    expect(api).toHaveBeenCalledTimes(7);
     expect(readCopy("t")).toEqual(pack);
     await expect(loadTrip("other", signal())).rejects.toThrow();
   });
@@ -244,5 +244,66 @@ describe("мобильная библиотека", () => {
     api.mockResolvedValueOnce(ok({user:{id:"new"}})).mockRejectedValueOnce(new TypeError("fetch failed"));
     expect(await library(signal())).toEqual({mode:"offline",trips:[]});
     expect(localStorage.getItem("tt_offline_mobile_pack_t")).toBeNull();
+  });
+
+  it("начинает оба запроса сразу, прекращает ждать при отказе второго", async () => {
+    await login();
+    await download();
+    api.mockClear().mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce(new Response(null,{status:403}));
+    const pending = library(signal());
+    expect(api.mock.calls.map(([url]) => url)).toEqual(["/api/auth/custom-session", "/api/trips"]);
+    expect((await pending).mode).toBe("guest");
+    expect(api.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(localStorage.getItem("tt_offline_mobile_pack_t")).toBeNull();
+  });
+
+  it("учитывает исключение из списка при временной недоступности сессии", async () => {
+    await login();
+    await download();
+    api.mockResolvedValueOnce(new Response(null,{status:503})).mockResolvedValueOnce(ok([]));
+    const result = await library(signal());
+    expect(result.confirmed?.has("t")).toBe(false);
+    expect(localStorage.getItem("tt_offline_mobile_pack_t")).toBeNull();
+    expect(readCopy("t")).toBeNull();
+  });
+
+  it("возвращает актуальную отметку о копии без сети, отбрасывает список при смене аккаунта", async () => {
+    vi.useFakeTimers();
+    const list = await login();
+    const saved = await download();
+    expect(returnList(list,"t","u")?.trips[0].saved).toEqual(saved.saved);
+    removeCopy("t");
+    expect(returnList(list,"t","u")?.trips[0].saved).toBeNull();
+    expect(api).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect(returnList(list,"t","u")).toBeUndefined();
+    await login("other");
+    expect(returnList(list,"t","u")).toBeUndefined();
+  });
+
+  it("не возвращает старые копии при смене пользователя, даже если список завис", async () => {
+    vi.useFakeTimers();
+    await login();
+    await download();
+    api.mockResolvedValueOnce(ok({user:{id:"new"}})).mockReturnValueOnce(new Promise(() => {}));
+    const pending = library(signal());
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ownerId()).toBe("new");
+    expect(localStorage.getItem("tt_offline_mobile_pack_t")).toBeNull();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect((await pending).trips).toEqual([]);
+  });
+
+  it("отличает временный сбой от параллельного отзыва доступа", async () => {
+    await login();
+    const saved = await download();
+    const failure = () => api.mockResolvedValueOnce(new Response(null,{status:503}))
+      .mockRejectedValueOnce(new TypeError("fetch failed"));
+    failure().mockResolvedValueOnce(ok([]));
+    await expect(loadTrip("t",signal())).rejects.toBeInstanceOf(TemporaryTripError);
+    expect(readCopy("t")).toEqual(saved);
+    failure().mockResolvedValueOnce(new Response(null,{status:403}));
+    await expect(loadTrip("t",signal())).rejects.not.toBeInstanceOf(TemporaryTripError);
+    expect(readCopy("t")).toBeNull();
   });
 });

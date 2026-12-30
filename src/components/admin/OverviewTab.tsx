@@ -30,6 +30,7 @@ import { plural } from "@/lib/utils";
 import { fmtDiskBytes } from "@/lib/disk-space-format";
 import { UserAvatar } from "@/components/trip/user-avatar";
 import type { AdminStats } from "@/hooks/use-admin-stats";
+import { ClientHealthPanel } from "./ClientHealthPanel";
 import { FlipNumber, TripStatusStamp, fmtBytes, relTime } from "./shared";
 
 // Обзор = табло диспетчерской. Фирменный элемент админки: hero-табло с точечной
@@ -413,6 +414,7 @@ export function OverviewTab({ stats }: { stats: AdminStats }) {
         </motion.section>
       </div>
 
+      <ClientHealthPanel stats={stats} />
       {/* === Система === */}
       <motion.section
         initial={{ opacity: 0, y: 10 }}

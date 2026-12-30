@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium, webkit } from "playwright";
 
-const html = await readFile(new URL("../mobile/ios/TripTrek/index.html", import.meta.url), "utf8");
+const html = await readFile(process.argv[2] ?? new URL("../mobile/ios/TripTrek/index.html", import.meta.url), "utf8");
 const origin = "https://mobile.example.invalid";
 const start = "/__triptrek_mobile__/";
 const trip = { id: "trip-a", title: "Тестовая поездка" };
@@ -24,13 +24,15 @@ for (const engine of [chromium, webkit]) {
       const errors = [];
       page.on("pageerror", e => errors.push(e.message));
       page.setDefaultTimeout(5000);
-      let guest = true, revoked = false;
+      let guest = true, revoked = false, routeDown = false, requests = 0;
       await page.route("**/*", route => {
         const { origin: site, pathname: path } = new URL(route.request().url());
         if (site !== origin) return route.abort();
         if (path === start || path === "/") {
           return route.fulfill({ contentType: "text/html;charset=utf-8", body: path === start ? html : "TripTrek" });
         }
+        requests++;
+        if (path === "/api/route" && routeDown) return route.fulfill({ status: 503, json: {} });
         const responses = {
           "/api/auth/custom-session": { user: guest ? null : { id: "u" } },
           "/api/trips": revoked ? [] : [trip],
@@ -62,7 +64,34 @@ for (const engine of [chromium, webkit]) {
       const rect = await save.boundingBox();
       assert(rect && rect.y + rect.height < 844);
       assert.match(await page.locator(".stop a").getAttribute("href"), /^https:\/\/uri\.amap\.com\//);
+      const restore = async () => {
+        await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+        await ready();
+      };
+      await page.locator("select").selectOption("2");
+      await page.locator("[data-section='2']").click();
+      await page.locator("input").fill("билет");
+      routeDown = true;
+      await restore();
+      assert.equal(await page.locator("input").inputValue(), "билет");
+      assert(await page.locator("#stale").isVisible());
+      assert(await save.isDisabled());
+      routeDown = false;
+      await page.locator("#stale").click();
+      await ready();
+      assert(await page.locator("#stale").isHidden());
+      assert.equal(await page.locator("input").inputValue(), "билет");
+      await page.locator("[data-section='0']").click();
+      assert.equal(await page.locator("select").inputValue(), "2");
       await save.click();
+      const before = requests;
+      await page.locator("#back").click();
+      const entry = page.locator("[data-id]").first();
+      await entry.waitFor();
+      assert.match(await entry.innerText(), /На устройстве/);
+      await entry.click();
+      await page.locator("select").waitFor();
+      assert.equal(requests, before);
       await page.locator("select").selectOption("2");
       await page.locator("[data-section='2']").click();
       await page.locator("input").fill("билет");
@@ -78,6 +107,8 @@ for (const engine of [chromium, webkit]) {
         visibility(false);
       });
       await ready();
+      assert.equal(await page.locator("input").inputValue(), "билет");
+      await restore();
       assert.equal(await page.locator("input").inputValue(), "билет");
       await page.locator("[data-section='0']").click();
       assert.equal(await page.locator("select").inputValue(), "2");

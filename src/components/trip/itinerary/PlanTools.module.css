@@ -1,0 +1,61 @@
+.tools {
+  container-type: inline-size;
+}
+
+.tools > button {
+  position: relative;
+}
+
+.tools > button > svg {
+  flex-shrink: 0;
+}
+
+.tools > button + button::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  width: 1px;
+  height: 1.25rem;
+  background: var(--border);
+  pointer-events: none;
+}
+
+@container (max-width: 20rem) {
+  .tools > button {
+    flex-basis: auto;
+    gap: .25rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tools > button,
+  .offsets > button {
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+}
+
+.offsets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  min-width: 0;
+}
+
+.offsets > button {
+  flex: 1 0 auto;
+  padding-inline: .25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.offsets > p {
+  flex-basis: 100%;
+}
+
+/* Leave room for the native AM/PM control on a narrow phone. */
+.timings {
+  grid-template-columns: minmax(8.5rem, 1.6fr) repeat(2, minmax(0, 1fr));
+}
+
+.timings input {
+  padding-inline: .375rem;
+}

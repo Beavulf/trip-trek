@@ -45,4 +45,9 @@ describe("placeRestorePayload", () => {
     expect(p).not.toHaveProperty("tripId");
     expect(p).not.toHaveProperty("photos");
   });
+
+  it("возвращает позицию, точное время и нулевую дорогу при восстановлении", () => {
+    const timing = { order: 2, startMinute: 0, durationMin: 45, travelMin: 0, fixed: true };
+    expect(placeRestorePayload({ ...place, ...timing })).toMatchObject(timing);
+  });
 });

@@ -59,6 +59,7 @@ model User {
   createdAt  DateTime  @default(now())
 
   memberships   TripMember[]
+  ideas         TripIdea[]
   photos        Photo[]
   expenses      Expense[]
   journals      JournalEntry[]
@@ -260,6 +261,7 @@ model Trip {
   budgetPlans  BudgetPlan[]
   bans         TripBan[]
   lodgings     Lodging[]
+  ideas        TripIdea[]
 }
 
 // === Участник поездки (связь User ↔ Trip) ===
@@ -276,8 +278,41 @@ model TripMember {
 
   trip Trip @relation(fields: [tripId], references: [id], onDelete: Cascade)
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ideaVotes IdeaVote[]
 
   @@unique([tripId, userId])
+}
+
+// Идея доступна только участникам. При удалении места её можно снова взять в план.
+model TripIdea {
+  id        String   @id @default(cuid())
+  tripId    String
+  authorId  String?
+  text      String
+  url       String?
+  comment   String?
+  dedupeKey String
+  placeId   String?  @unique
+  createdAt DateTime @default(now())
+
+  trip   Trip       @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  author User?      @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  place  Place?     @relation(fields: [placeId], references: [id], onDelete: SetNull)
+  votes  IdeaVote[]
+
+  @@unique([tripId, dedupeKey])
+  @@index([authorId])
+}
+
+// Привязка к членству убирает голос при выходе из поездки.
+model IdeaVote {
+  ideaId   String
+  memberId String
+  idea     TripIdea   @relation(fields: [ideaId], references: [id], onDelete: Cascade)
+  member   TripMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@id([ideaId, memberId])
+  @@index([memberId])
 }
 
 // === День поездки ===
@@ -312,6 +347,11 @@ model Place {
   lng         Float
   dayId       String
   timeOfDay   String?
+  // Минуты по местным часам дня. Ноль на дорогу и неизвестное время различаются.
+  startMinute Int?      @db.SmallInt
+  durationMin Int?      @db.SmallInt
+  travelMin   Int?      @db.SmallInt
+  fixed       Boolean   @default(false)
   status      String    @default("planned")
   budget      Float?
   address     String?
@@ -329,6 +369,7 @@ model Place {
   day     Day      @relation(fields: [dayId], references: [id], onDelete: Cascade)
   lodging Lodging? @relation(fields: [lodgingId], references: [id], onDelete: SetNull)
   photos  Photo[]
+  idea    TripIdea?
 
   @@index([tripId])
   @@index([dayId])

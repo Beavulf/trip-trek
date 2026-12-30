@@ -931,3 +931,21 @@ body:has([aria-modal="true"]) [data-sonner-toast].tt-tour-offer {
 @media (prefers-reduced-motion: reduce) {
   .badge-fresh { animation: none; }
 }
+
+/* Личный акцент действует только в выбранной поездке. */
+.trip-shell[data-landscape="ocean"] { --primary: #075e7e; --primary-foreground: #fff; --ring: #14839d; }
+.trip-shell[data-landscape="forest"] { --primary: #126045; --primary-foreground: #fff; --ring: #318464; }
+.trip-shell[data-landscape="night"] { --primary: #6445aa; --primary-foreground: #fff; --ring: #8468c2; }
+.dark .trip-shell[data-landscape="ocean"] { --primary: #71def0; --primary-foreground: #092334; }
+.dark .trip-shell[data-landscape="forest"] { --primary: #8ddbac; --primary-foreground: #0b281c; }
+.dark .trip-shell[data-landscape="night"] { --primary: #c4afff; --primary-foreground: #221937; }
+[data-landscape="ocean"] .trip-horizon { filter: hue-rotate(174deg) saturate(1.2); }
+[data-landscape="forest"] .trip-horizon { filter: hue-rotate(112deg) saturate(.82); }
+[data-landscape="night"] .trip-horizon { filter: hue-rotate(244deg) brightness(.77); }
+
+.trip-shell[data-calm="true"] *:not(.animate-spin) {
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: .01ms !important;
+  scroll-behavior: auto !important;
+}

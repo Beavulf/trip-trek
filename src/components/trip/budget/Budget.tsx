@@ -8,7 +8,8 @@ import { useExpenses, useTrip, useCurrentTripId } from "@/hooks/use-trip";
 import { useAuth } from "@/hooks/use-auth";
 import { useTripStore, type BudgetView } from "@/lib/trip-store";
 import { currencySymbol } from "@/lib/currencies";
-import { daysLeftInTrip } from "@/lib/trip-days";
+import { useTodayKey } from "@/hooks/use-today-key";
+import { budgetForecast } from "@/lib/budget/forecast";
 import { calculateBalances, calculateSettlements, calculateNetSpent, moneyParticipants } from "@/lib/budget";
 import { myDebts } from "@/lib/budget/overview";
 import { cn } from "@/lib/utils";
@@ -70,9 +71,10 @@ export function Budget() {
   useEffect(() => () => setBudgetAddOpen(false), [setBudgetAddOpen]);
 
   // Хуки — ДО всех ранних return'ов, иначе rules-of-hooks.
-  const realExpenses = useMemo(
-    () => (expenses ?? []).filter((e) => e.category !== "settlement"),
-    [expenses]
+  const today = useTodayKey();
+  const forecast = useMemo(
+    () => expenses && trip && budgetForecast(expenses, trip.settings, trip.trip?.status, today),
+    [expenses, trip, today]
   );
 
   // «Участники денег»: активные не-зрители + все, кто фигурирует в тратах (в т.ч. вышедшие).
@@ -150,12 +152,10 @@ export function Budget() {
     );
   }
 
-  if (tripLoading || expensesLoading || !expenses || !trip) {
+  if (tripLoading || expensesLoading || !expenses || !trip || !forecast) {
     return <BudgetSkeleton />;
   }
 
-  const totalSpent = realExpenses.reduce((s, e) => s + e.amount, 0);
-  const daysLeft = daysLeftInTrip(trip.settings.startDate, trip.settings.totalDays, trip.trip?.status);
   const balances = calculateBalances(expenses, people);
   const settlements = calculateSettlements(expenses, people);
   // Чистые траты каждого: траты из кошелька минус вернувшиеся переводы (см. SettlementSection)
@@ -195,10 +195,9 @@ export function Budget() {
         <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
           <div className="min-w-0 space-y-4">
             <BudgetHero
-              totalSpent={totalSpent}
+              forecast={forecast}
               totalBudget={trip.settings.totalBudget}
               currencySymbol={sym}
-              daysLeft={daysLeft}
               canEdit={canEdit}
               budgetSource={trip.settings.budgetSource}
               onEditMembers={() => setShowBudgetModal(true)}

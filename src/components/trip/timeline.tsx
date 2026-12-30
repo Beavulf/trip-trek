@@ -2,6 +2,8 @@
 
 import { useTabState } from "./tab-memory";
 
+import { buildMemories } from "@/lib/memories";
+import { deferredSheet } from "./deferred-sheet";
 import { SectionCover } from "./section-cover";
 
 import { useTrip, useExpenses, usePhotos, useJournal, useLodgings, useCurrentTripId } from "@/hooks/use-trip";
@@ -124,6 +126,17 @@ function relTime(ts: string): string {
   return `${weekdayFormat.format(d)}, ${hm}`;
 }
 
+const MemorySheet = deferredSheet("memory", () => import("./memory-sheet").then(m => m.MemorySheet));
+
+function TimelinePhoto({ src, alt, small = false }: {src: string; alt: string; small?: boolean}) {
+  const [unavailable, setUnavailable] = useState(false);
+  const size = small ? "size-12 rounded-lg shrink-0" : "w-full rounded-2xl border border-border";
+  if (unavailable) return <div role="img" aria-label="Фото недоступно" className={cn(size, "bg-muted grid place-items-center min-h-12 text-muted-foreground")}>
+    {small ? <Images className="size-5" /> : <span className="text-sm">Не удалось открыть фото</span>}
+  </div>;
+  return <img src={src} alt={alt} loading="lazy" decoding="async" className={cn(size, "object-cover")} onError={() => setUnavailable(true)} />;
+}
+
 export function Timeline() {
   const tripId = useCurrentTripId();
   const { data: trip, isLoading: tripLoading, isError: tripError, isPaused: tripPaused, refetch } = useTrip();
@@ -158,6 +171,9 @@ export function Timeline() {
   const partial = unavailable.length > 0;
 
   const todayKey = useTodayKey();
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const chapters = useMemo(() => loading ? [] : buildMemories(routeDays ?? [], photos ?? [], journals ?? [], todayKey),
+    [routeDays, photos, journals, todayKey, loading]);
   const participants = trip?.participants;
   const { events, stats, todayCount } = useMemo(() => {
     const evts: TimelineEvent[] = [];
@@ -430,8 +446,19 @@ export function Timeline() {
             </button>
           )}
 
-          {/* Фильтры: тап по активной пилюле возвращает «Все» */}
+          {chapters.length > 0 && (
+            <button type="button" onClick={() => setMemoryOpen(true)}
+              className="mt-2 flex w-full min-h-11 items-center gap-2 rounded-xl bg-white/15 px-3 text-left text-sm font-medium hover:bg-white/25">
+              <BookOpen className="size-4 shrink-0" />
+              <span className="grow">Воспоминания</span>
+              <span className="text-xs">{chapters.some(c => c.anniversary) ? "Год назад" : "По дням"}</span>
+              <ChevronRight className="size-4 shrink-0" />
+            </button>
+          )}
           </SectionCover>
+          {chapters.length > 0 && trip && <MemorySheet key={tripId} open={memoryOpen} onOpenChange={setMemoryOpen}
+            chapters={chapters} title={trip.settings.title} partial={partial} />}
+          {/* Фильтры: тап по активной пилюле возвращает «Все» */}
           <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6" role="group" aria-label="Фильтр действий">
             {FILTERS.map((f) => {
               const count = f.key === "all" ? events.length : stats[f.key];
@@ -598,13 +625,7 @@ export function Timeline() {
                               </span>
                             </div>
                             {e.type === "photo" && e.photoThumb ? (
-                              <img
-                                src={e.photoThumb}
-                                alt={e.title || "Фото"}
-                                className="size-12 rounded-lg object-cover shrink-0"
-                                loading="lazy"
-                                decoding="async"
-                              />
+                              <TimelinePhoto key={e.photoThumb} src={e.photoThumb} alt={e.title || "Фото"} small />
                             ) : (
                               <ChevronRight className="size-3.5 shrink-0 opacity-40 mt-1" aria-hidden="true" />
                             )}
@@ -676,7 +697,7 @@ function EventSheet({
       </div>
 
       {e.type === "photo" && e.photoUrl && (
-        <img src={e.photoUrl} alt={e.title || "Фото"} className="w-full rounded-2xl border border-border" />
+        <TimelinePhoto key={e.photoUrl} src={e.photoUrl} alt={e.title || "Фото"} />
       )}
 
       {e.type === "expense" ? (

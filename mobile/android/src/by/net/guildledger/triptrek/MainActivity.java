@@ -22,6 +22,9 @@ public final class MainActivity extends Activity {
     private static final String HOME = ORIGIN + "/__triptrek_mobile__/";
     private WebView web;
     private PhotoPicker picker;
+    private SharedIdea sharedIdea;
+    private ForegroundLocation location;
+    private boolean resumed;
     private LinearLayout shell, toolbar;
     private TextView error;
     private ProgressBar progress;
@@ -36,6 +39,12 @@ public final class MainActivity extends Activity {
     }
     private static boolean home(String url) {
         return url != null && (url.equals(HOME) || url.startsWith(HOME + "#"));
+    }
+    private boolean fullRoot() {
+        if (!resumed || !showingFull || failed || isFinishing() || isDestroyed()) return false;
+        String url = web.getUrl();
+        Uri uri = url == null ? null : Uri.parse(url);
+        return trusted(uri) && "/".equals(uri.getEncodedPath());
     }
 
     private void palette() {
@@ -118,14 +127,23 @@ public final class MainActivity extends Activity {
         setContentView(shell);
         if (Build.VERSION.SDK_INT >= 33)
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::back);
+        location = new ForegroundLocation(this, this::fullRoot);
+        sharedIdea = new SharedIdea(this, web, this::fullRoot);
         setup();
         local();
+        if (state == null) sharedIdea.offer(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        sharedIdea.offer(intent);
     }
 
     private void setup() {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
+        s.setGeolocationEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -138,6 +156,12 @@ public final class MainActivity extends Activity {
         s.setUserAgentString(s.getUserAgentString() + " TripTrekNative/1 TripTrekAndroid/" + BuildConfig.VERSION_CODE);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                location.ask(origin, callback);
+            }
+            @Override public void onGeolocationPermissionsHidePrompt() {
+                location.hide();
+            }
             @Override public void onProgressChanged(WebView view,int value) {
                 progress.setProgress(value);
                 if (value >= 100 && reported) progress.setVisibility(View.INVISIBLE);
@@ -184,6 +208,8 @@ public final class MainActivity extends Activity {
                 return true;
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                picker.cancel();
+                location.cancel();
                 failed=false;
                 error.setVisibility(View.GONE);
                 showingFull=!home(url);
@@ -242,6 +268,8 @@ public final class MainActivity extends Activity {
     }
     private void local() {
         picker.cancel();
+        sharedIdea.clear();
+        location.cancel();
         web.loadUrl(HOME);
     }
     private void back() {
@@ -262,13 +290,25 @@ public final class MainActivity extends Activity {
         super.onActivityResult(requestCode,resultCode,data);
         picker.result(requestCode,resultCode,data);
     }
-    @Override protected void onResume() { super.onResume(); if(web!=null) web.onResume(); }
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(code, permissions, grants);
+        location.result(code, grants);
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        resumed=true;
+        if(web!=null) web.onResume();
+        location.resume();
+    }
     @Override protected void onPause() {
+        resumed=false;
         if (web!=null) web.onPause();
         CookieManager.getInstance().flush();
         super.onPause();
     }
     @Override protected void onDestroy() {
+        location.cancel();
+        sharedIdea.clear();
         picker.cancel();
         if (web!=null) {
             ((ViewGroup)web.getParent()).removeView(web);

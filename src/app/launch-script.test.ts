@@ -51,6 +51,11 @@ describe("первое открытие поездки", () => {
     }
   );
 
+  it.each(["rest", "weather", "timeline", "lodging", "map"])("запрашивает маршрут сразу для %s", async tab => {
+    const { fetch } = visit({ tab });
+    await vi.waitFor(() => expect(fetch.mock.calls.filter(([url]) => url === "/api/route?tripId=one")).toHaveLength(1));
+  });
+
   it("не запрашивает маршрут для сохранённой вкладки чата", async () => {
     const { fetch } = visit({ tab: "board" });
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));

@@ -1,13 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, CheckCircle2, Download, RefreshCw } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Clock3, Copy, Download, Navigation, RefreshCw } from "lucide-react";
 import { tripOptions } from "@/hooks/trip/use-trip";
+import { routeOptions } from "@/hooks/trip/use-route";
 import { MobileBottomSheet } from "@/components/trip/mobile-bottom-sheet";
+import { copyText } from "@/components/trip/lodging/stay-actions";
 import { OFFLINE_UPDATE } from "@/lib/offline-copy";
-import { otherSavedTrips, parseTravelPack, saveTravelPack, travelPackSource, type TravelPack } from "@/lib/travel-pack";
+import {
+  otherSavedTrips, parseTravelPack, saveTravelPack, travelDestinations,
+  travelPackReviewAt, travelPackSource, travelRouteChanged, type TravelDestination, type TravelPack,
+} from "@/lib/travel-pack";
 import { timeLabel } from "@/lib/time-of-day";
+import { clockLabel } from "@/lib/day-schedule";
 import { formatTripDate } from "@/lib/trip-days";
 import { cn } from "@/lib/utils";
 
@@ -20,8 +26,26 @@ function subscribe(refresh: () => void) {
   };
 }
 
+function DestinationActions({ target }: { target: TravelDestination }) {
+  if (!target.copy) return null;
+  const action = "inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-primary hover:bg-muted active:bg-muted";
+  const message = target.kind === "адрес" ? "Адрес скопирован"
+    : target.kind === "координаты" ? "Координаты скопированы" : "Название скопировано";
+  return (
+    <div className="-mx-1 flex flex-wrap gap-x-1">
+      <button type="button" className={action} onClick={() => copyText(target.copy, message)}>
+        <Copy aria-hidden className="size-3.5" /> Копировать {target.kind}
+      </button>
+      <a className={action} href={target.url} target="_blank" rel="noopener noreferrer">
+        <Navigation aria-hidden className="size-3.5" /> На карте
+      </a>
+    </div>
+  );
+}
+
 function PackContents({ pack, today, active = false }: { pack: TravelPack; today: string; active?: boolean }) {
   const { days, stays, phrases } = pack;
+  const destination = useMemo(() => travelDestinations(days), [days]);
   const [day, chooseDay] = useState(() => {
     const number = active && typeof window !== "undefined" && !navigator.onLine
       ? Number(/^\?day=([1-9]\d{0,4})$/.exec(window.location.search)?.[1]) : null;
@@ -59,26 +83,37 @@ function PackContents({ pack, today, active = false }: { pack: TravelPack; today
           {selected.title && <h4 className="font-medium">{selected.title}</h4>}
           {!selected.places.length && <p className={empty}>На этот день мест пока нет</p>}
           <ol className="divide-y">
-            {selected.places.map((p,i) => (
-              <li key={i} className="space-y-1 py-2">
-                {timeLabel(p.timeOfDay) && <span className="text-xs text-muted-foreground">{timeLabel(p.timeOfDay)}</span>}
-                <p className="font-medium">{p.name}</p>
-                <p className="select-text text-muted-foreground">{p.address || (p.lat != null && p.lng != null && (p.lat || p.lng) ? `${p.lat}, ${p.lng}` : "Адрес не указан")}</p>
-              </li>
-            ))}
+            {selected.places.map((p,i) => {
+              const target = destination(p, selected.city);
+              const time = p.startMinute != null ? clockLabel(p.startMinute) : timeLabel(p.timeOfDay);
+              return (
+                <li key={i} className="space-y-1 py-2">
+                  {time && <span className={cn("text-xs tabular-nums", p.fixed ? "font-semibold text-primary" : "text-muted-foreground")}>
+                    {time}{p.fixed && " · Закреплено"}
+                  </span>}
+                  <p className="font-medium">{p.name}</p>
+                  <p className="select-text text-muted-foreground">{target.display || "Адрес не указан"}</p>
+                  <DestinationActions target={target} />
+                </li>
+              );
+            })}
           </ol>
         </>
       ) : <p className={empty}>В маршруте пока нет дней</p>)}
       {section === 1 && (stays.length ? (
         <ul className="divide-y">
-          {stays.map((s,i) => (
-            <li key={i} className="space-y-1 py-3">
-              <p className="font-semibold">{s.name}</p>
-              {s.nameLocal && <p>{s.nameLocal}</p>}
-              <p className="select-text">{[s.city, s.address].filter(Boolean).join(" · ") || "Адрес не указан"}</p>
-              <p className="text-muted-foreground">Заезд {formatTripDate(s.checkIn)} {s.checkInTime} · Выезд {formatTripDate(s.checkOut)} {s.checkOutTime}</p>
-            </li>
-          ))}
+          {stays.map((s,i) => {
+            const target = destination(s, s.city);
+            return (
+              <li key={i} className="space-y-1 py-3">
+                <p className="font-semibold">{s.name}</p>
+                {s.nameLocal && <p>{s.nameLocal}</p>}
+                <p className="select-text">{[s.city, target.display].filter(Boolean).join(" · ") || "Адрес не указан"}</p>
+                <p className="text-muted-foreground">Заезд {formatTripDate(s.checkIn)} {s.checkInTime} · Выезд {formatTripDate(s.checkOut)} {s.checkOutTime}</p>
+                <DestinationActions target={target} />
+              </li>
+            );
+          })}
         </ul>
       ) : <p className={empty}>Проживания пока не добавлены</p>)}
       {section === 2 && (
@@ -105,6 +140,26 @@ type Props = { tripId: string; userId: string; online: boolean; today: string; c
 
 function copyTime(saved: string) {
   return new Date(saved).toLocaleString("ru-RU", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function usePackWarning(pack: TravelPack | null, tripId: string) {
+  // Тот же ключ, что у открытого маршрута. Наблюдатель не запускает запрос.
+  const { data, dataUpdatedAt, isSuccess } = useQuery({ ...routeOptions(tripId), enabled: false });
+  const changed = useMemo(() => !!pack && isSuccess && travelRouteChanged(pack, data, dataUpdatedAt),
+    [pack, data, dataUpdatedAt, isSuccess]);
+  const reviewAt = pack ? travelPackReviewAt(pack.saved) : Infinity;
+  const watch = useCallback((refresh: () => void) => {
+    const delay = reviewAt - Date.now();
+    if (!Number.isFinite(delay) || delay <= 0) return () => {};
+    const timer = window.setTimeout(refresh, Math.min(delay, 2_147_483_647));
+    window.addEventListener("pageshow", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pageshow", refresh);
+    };
+  }, [reviewAt]);
+  const old = useSyncExternalStore(watch, () => Date.now() >= reviewAt, () => false);
+  return changed ? "Копия отличается от открытого маршрута." : old ? "Копии уже больше суток." : "";
 }
 
 function SavedTripPicker({ userId, tripId, online, today }: Omit<Props, "canEdit">) {
@@ -149,6 +204,7 @@ function SavedTripPicker({ userId, tripId, online, today }: Omit<Props, "canEdit
 export function TravelPackCard({ tripId, userId, online, today, canEdit }: Props) {
   const raw = useSyncExternalStore(subscribe, () => travelPackSource(tripId, userId), () => null);
   const pack = useMemo(() => parseTravelPack(raw, tripId, userId), [raw, tripId, userId]);
+  const warning = usePackWarning(pack, tripId);
   const [open, toggle] = useState<boolean | null>(online ? null : true);
   const [error, fail] = useState("");
   const [busy, setBusy] = useState(false);
@@ -177,10 +233,15 @@ export function TravelPackCard({ tripId, userId, online, today, canEdit }: Props
     <section data-travel-pack aria-label="В дорогу" className="min-w-0 space-y-3 rounded-2xl border bg-card p-3 sm:p-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 basis-44">
-          <h2 className="flex items-center gap-1.5 text-sm font-semibold">В дорогу {pack && <CheckCircle2 className="size-4 text-emerald-600" aria-hidden />}</h2>
+          <h2 className="flex items-center gap-1.5 text-sm font-semibold">В дорогу {pack && (warning
+            ? <Clock3 className="size-4 text-amber-600 dark:text-amber-400" aria-hidden />
+            : <CheckCircle2 className="size-4 text-emerald-600" aria-hidden />)}</h2>
           <p role="status" className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            {pack ? "Копия от " + copyTime(pack.saved)
+            {pack ? (online ? "" : "Без сети · ") + "Копия от " + copyTime(pack.saved)
               : online ? "План, адреса, жильё и фразы на этом устройстве до выхода из аккаунта." : "Подключитесь к сети, чтобы сохранить план, жильё и фразы."}
+            {warning && <span className="mt-1 block font-medium text-amber-800 dark:text-amber-300">
+              {warning} {online ? "Обновите её перед выходом." : "Обновите её, когда появится связь."}
+            </span>}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

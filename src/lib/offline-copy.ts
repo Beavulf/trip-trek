@@ -2,10 +2,16 @@
 // (нужны свежие данные), а экстренный номер нужен как раз там, где интернета нет. Поэтому чек-лист,
 // справку и вошедшего пользователя храним здесь. Это копия для чтения: правки всё равно идут на сервер.
 
+import { lookKey } from "./trip-look";
+
 const PREFIX = "tt_offline_";
 const USER_KEY = `${PREFIX}user`;
+const TICKET_PREFIX = PREFIX + "tickets_";
+const ticketKey = (user: string, trip: string) => TICKET_PREFIX + JSON.stringify([user, trip]);
+export const ticketChangeKey = (user: string, trip: string) => PREFIX + "ticket_change_" + JSON.stringify([user, trip]);
 
 // Вложенный идентификатор владельца проверяется и при чтении, и перед записью.
+export const seenStopsKey = (tripId: string) => `${PREFIX}seen_${tripId}`;
 export const travelPackKey = (tripId: string) => `${PREFIX}pack_${tripId}`;
 export const OFFLINE_UPDATE = "triptrek:offline-update";
 let generation = 0;
@@ -52,6 +58,46 @@ export const saveOfflineUser = (user: unknown) => write(USER_KEY, user);
 
 export const readOfflineUser = <T>() => read<T>(USER_KEY);
 
+// Выход и повторное вступление даже того же человека создают новый допуск.
+// Старые файлы закрываются синхронно, до завершения очистки IndexedDB.
+export function ticketGrant(user: string, trip: string): string | null {
+  if (!user || !trip || readOfflineUser<{ id: string }>()?.id !== user) return null;
+  const token = read<unknown>(ticketKey(user, trip));
+  return typeof token === "string" && token ? token : null;
+}
+
+function cleanTickets() {
+  return import("./local-tickets").then(m => m.purgeClosedTickets()).catch(() => {
+    // Удаление повторится при следующем открытии БД. Допуски уже отозваны.
+  });
+}
+
+/** Учитываем только полный подтверждённый список именно этого пользователя. */
+export function syncTicketTrips(user: string, rows: { id: string; members: { userId?: string }[] }[]) {
+  const s = storage();
+  if (!s || !user || readOfflineUser<{ id: string }>()?.id !== user || !Array.isArray(rows) ||
+      rows.some(row => typeof row?.id !== "string" || !row.id || !Array.isArray(row.members) ||
+        !row.members.some(member => member?.userId === user))) return;
+  let changed = false;
+  try {
+    const active = new Set(rows.map(row => ticketKey(user, row.id)));
+    for (const key of Object.keys(s)) {
+      if (!key.startsWith(TICKET_PREFIX) || active.has(key)) continue;
+      s.removeItem(key);
+      s.removeItem(PREFIX + "ticket_change_" + key.slice(TICKET_PREFIX.length));
+      changed = true;
+    }
+    if (changed) void cleanTickets();
+    for (const key of active) {
+      if (s.getItem(key)) continue;
+      const token = crypto.getRandomValues(new Uint32Array(4)).join("-");
+      s.setItem(key, JSON.stringify(token));
+      changed = true;
+    }
+  } catch { /* Недоступное хранилище не мешает загрузке поездок. */ }
+  if (changed) notifyOfflineChange();
+}
+
 /** Копия выручает без сети. Сбой сервера не подтверждает ни вход, ни выход. */
 export async function fetchSession<T extends { id: string }>(load: () => Promise<Response>): Promise<{ user: T | null }> {
   let response: Response;
@@ -63,18 +109,18 @@ export async function fetchSession<T extends { id: string }>(load: () => Promise
     throw error;
   }
   if (response.status === 401 || response.status === 403) {
-    clearOfflineData();
+    await clearOfflineData();
     return { user: null };
   }
   if (!response.ok) throw new Error("Сессия недоступна");
   const body = await response.json();
   if (body?.user === null) {
-    clearOfflineData();
+    await clearOfflineData();
     return { user: null };
   }
   if (typeof body?.user?.id !== "string" || !body.user.id) throw new Error("Некорректный ответ сервера");
   const previous = readOfflineUser<T>();
-  if (previous && previous.id !== body.user.id) clearOfflineData();
+  if (previous && previous.id !== body.user.id) await clearOfflineData();
   saveOfflineUser(body.user);
   return { user: body.user };
 }
@@ -86,11 +132,19 @@ export function forgetOfflineTrip(tripId: string) {
     const owner = readOfflineUser<{ id: string }>()?.id;
     const cache = storage();
     if (owner && cache) {
+      cache.removeItem(lookKey(owner, tripId));
+      const key = ticketKey(owner, tripId);
+      if (cache.getItem(key)) {
+        cache.removeItem(key);
+        cache.removeItem(ticketChangeKey(owner, tripId));
+        void cleanTickets();
+      }
       const prefix = `${PREFIX}expenses_${JSON.stringify([owner, tripId])}`;
       for (const key of Object.keys(cache)) {
         if (key === prefix || key.startsWith(`${prefix}:`)) cache.removeItem(key);
       }
     }
+    storage()?.removeItem(seenStopsKey(tripId));
     storage()?.removeItem(travelPackKey(tripId));
     storage()?.removeItem(`${PREFIX}mobile_pack_${tripId}`);
     storage()?.removeItem(copyKey("info", tripId));
@@ -103,17 +157,22 @@ export function forgetOfflineTrip(tripId: string) {
 }
 
 /** Сервер сказал, что сессии нет, или человек вышел: на устройстве не остаётся ни его данных, ни входа */
-export function clearOfflineData() {
+export async function clearOfflineData() {
   generation++;
   const s = storage();
   if (!s) return;
+  let tickets = false;
   try {
-    for (const key of Object.keys(s)) if (key.startsWith(PREFIX)) s.removeItem(key);
+    for (const key of Object.keys(s)) {
+      if (key.startsWith(TICKET_PREFIX)) tickets = true;
+      if (key.startsWith(PREFIX)) s.removeItem(key);
+    }
   } catch {
     // запрещено: копии всё равно не читаются
   } finally {
     notifyOfflineChange();
   }
+  if (tickets) await cleanTickets();
 }
 
 /**

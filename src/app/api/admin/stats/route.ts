@@ -5,6 +5,7 @@ import { resolveAiConfig } from "@/lib/ai-key";
 import { getStorageUsage } from "@/lib/storage/stats";
 import { diskLevel, readDiskSpace } from "@/lib/disk-space";
 import { UPLOADS_ROOT } from "@/lib/storage/root";
+import { healthSnapshot } from "@/lib/client-health";
 import pkg from "../../../../../package.json";
 
 function dayKey(d: Date): string {
@@ -26,7 +27,10 @@ export async function GET(req: NextRequest) {
   since14d.setUTCHours(0, 0, 0, 0);
 
   const dbStart = Date.now();
+  const cohort = { creationSource: "blank", createdAt: { gte: since14d } };
   const [
+    activation,
+    company,
     users,
     usersNew7d,
     premium,
@@ -49,6 +53,8 @@ export async function GET(req: NextRequest) {
     recentUsers,
     recentTrips,
   ] = await Promise.all([
+    db.trip.count({ where: cohort, select: { _all: true, firstUserPlaceAddedAt: true, firstDayAddedAt: true } }),
+    db.trip.count({ where: { ...cohort, members: { some: { role: { not: "owner" } } } } }),
     db.user.count(),
     db.user.count({ where: { createdAt: { gte: new Date(Date.now() - 7 * 86_400_000) } } }),
     db.user.count({ where: { plan: "premium" } }),
@@ -123,6 +129,11 @@ export async function GET(req: NextRequest) {
   ]);
 
   return NextResponse.json({
+    clientHealth: healthSnapshot(),
+    activation: {
+      created: activation._all, place: activation.firstUserPlaceAddedAt,
+      day: activation.firstDayAddedAt, company,
+    },
     users,
     usersNew7d,
     premium,
@@ -140,6 +151,7 @@ export async function GET(req: NextRequest) {
     activity14d,
     storage: { total: storage.total, files: storage.files, byKind: storage.byKind },
     health: {
+      residentBytes: process.memoryUsage().rss,
       dbLatencyMs,
       ai,
       disk: disk ? { freeBytes: disk.freeBytes, totalBytes: disk.totalBytes, level: diskLevel(disk) } : null,

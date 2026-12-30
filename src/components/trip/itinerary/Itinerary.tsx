@@ -19,6 +19,10 @@ import { ShareTripSheet } from "../share-trip-sheet";
 import { AddPlaceSheet, type AddPlaceData } from "../add-place-sheet";
 import { EmptyHero } from "../empty-hero";
 import { useTabState } from "../tab-memory";
+import { Tickets } from "../tickets";
+import { DaySchedule } from "./DaySchedule";
+import { TripIdeas } from "./TripIdeas";
+import styles from "./PlanTools.module.css";
 import { DayCard } from "./DayCard";
 import { PlaceDialog } from "./PlaceDialog";
 import { DaySheet, AddDayButton } from "./DaySheet";
@@ -230,6 +234,7 @@ export function Itinerary() {
             {canEdit ? "Добавьте первый день и выберите город." : "Здесь появятся дни, которые добавят участники поездки."}
           </p>
         </div>
+        <div className="flex rounded-2xl border bg-card"><TripIdeas tripId={tripId} days={dayList} canEdit={!!canEdit} onDay={selectDay} /></div>
         {canEdit && <AddDayButton onClick={() => setDaySheetOpen(true)} />}
         <DaySheet open={daySheetOpen} onOpenChange={setDaySheetOpen} />
       </div>
@@ -362,6 +367,11 @@ export function Itinerary() {
           <span className="shrink-0 text-xs text-white/90 tabular-nums">{trip.visitedPlaces} из {trip.totalPlaces} мест</span>
         </div>}
       </section>
+      <div className={cn(styles.tools, "flex items-center rounded-2xl border bg-card")} role="group" aria-label="Действия с маршрутом" data-plan-tools>
+        <TripIdeas tripId={tripId} days={dayList} target={targetDay} canEdit={canEdit} onDay={selectDay} />
+        {targetDay && <DaySchedule key={targetDay.id} tripId={tripId} day={targetDay} canEdit={canEdit} />}
+        {session?.user?.id && <Tickets compact tripId={tripId} userId={session.user.id} initialDay={targetDay ? tripDateKey(targetDay.date) : undefined} />}
+      </div>
 
       {/* Липкая линейка дней + быстрое добавление места в выбранный день.
           Офсет — реальная высота хедера из --header-h (синхронизирует app-shell).

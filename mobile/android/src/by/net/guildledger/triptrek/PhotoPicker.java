@@ -78,7 +78,7 @@ public final class PhotoPicker {
         }
         limit = params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE ? 500 : 1;
         if (params.isCaptureEnabled() || !allowed.contains("image/jpeg")) {
-            launch(params.isCaptureEnabled());
+            launch(params.isCaptureEnabled() && allowed.contains("image/jpeg"));
             return;
         }
         try {
@@ -129,9 +129,15 @@ public final class PhotoPicker {
             }
             activity.startActivityForResult(intent, request);
         } catch (IOException | RuntimeException error) {
-            message(capture ? "Не удалось открыть камеру. Выберите готовое фото."
-                    : "Не удалось открыть выбор фото.");
-            cancel();
+            if (capture) {
+                File unused = releaseCamera();
+                if (unused != null) unused.delete();
+                message("Камера недоступна. Выберите готовое фото.");
+                launch(false);
+            } else {
+                message("Не удалось открыть выбор фото.");
+                cancel();
+            }
         }
     }
 

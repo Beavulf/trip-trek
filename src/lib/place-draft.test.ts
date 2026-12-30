@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { draftFromPlace, diffPlaceDraft, parseBudget, type PlaceDraft } from "./place-draft";
+import { draftFromPlace, diffPlaceDraft, parseBudget, placeEdit, type PlaceDraft } from "./place-draft";
 import type { Place } from "./types";
 
 const place = (over: Partial<Place>): Place =>
@@ -48,6 +48,32 @@ describe("draftFromPlace", () => {
   it("переносит поля места в строковую форму ввода", () => {
     const d = draftFromPlace(place({ budget: null, timeOfDay: null }));
     expect(d).toEqual(draft({ budget: "", timeOfDay: "" }));
+  });
+});
+
+describe("Параллельное редактирование места", () => {
+  it("сравнивает изменённые поля с исходными значениями, включая null и пустую строку", () => {
+    const base = place({ budget: null, address: "", description: null });
+    const edit = placeEdit(base, draft({ address: "Новый адрес" }));
+    expect(edit.expected).toEqual({ budget: null, address: "", description: null });
+    expect(edit.patch).toEqual({ budget: 25, address: "Новый адрес", description: "Интересно" });
+  });
+
+  it("при принятии версии из маршрута не теряет независимую правку", () => {
+    const current = place({ name: "Чужое имя", address: "Улица 2" });
+    const mine = draft({ name: "Моё имя", budget: "30" });
+    const edit = placeEdit(place({}), mine, current);
+    expect(edit.conflicts).toEqual(["name"]);
+    expect(edit.expected).toEqual({ name: "Чужое имя", budget: 25 });
+    expect(edit.merged).toEqual(draft({ name: "Чужое имя", address: "Улица 2", budget: "30" }));
+    expect(placeEdit(current, edit.merged).patch).toEqual({ budget: 30 });
+  });
+
+  it("не смешивает широту и долготу разных точек", () => {
+    const edit = placeEdit(place({}), draft({ lat: 3 }), place({ lng: 4 }));
+    expect(edit.conflicts).toEqual(["lat", "lng"]);
+    expect(edit.expected).toEqual({ lat: 1, lng: 4 });
+    expect(edit.merged).toMatchObject({ lat: 1, lng: 4 });
   });
 });
 

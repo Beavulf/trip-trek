@@ -23,7 +23,11 @@ export function routeUrl(l: Routable, china = false): string | null {
 }
 
 export function copyText(text: string, okMessage: string) {
-  void navigator.clipboard?.writeText(text).then(
+  if (!navigator.clipboard?.writeText) {
+    toast.error("Скопируйте текст вручную", { description: text });
+    return;
+  }
+  void navigator.clipboard.writeText(text).then(
     () => toast.success(okMessage),
     () => toast.error("Не удалось скопировать")
   );

@@ -29,7 +29,8 @@ p+p{margin-top:5px}
 .card .label{flex:1;min-width:0}.card b{display:block;line-height:1.35}.card small{display:block;font-weight:400;margin-top:3px}
 .symbol{width:44px;height:44px;display:grid;place-items:center;flex-shrink:0;background:var(--tint);color:var(--hi);border-radius:14px}
 .placeholder{margin-top:16px;border:1px solid var(--line);border-radius:18px;background:var(--surface);height:84px}
-[data-op=save]{color:var(--hi);margin-top:12px;min-height:48px}
+[data-op=save],#stale{color:var(--hi);margin-top:12px;min-height:48px}
+#stale{font-size:14px;background:var(--tint)}
 #notice{pointer-events:none}
 .explain{margin:12px 4px 26px;text-align:center;font-size:13px}
 .bar{margin:20px 0 14px;display:flex;gap:4px;padding:4px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
@@ -42,6 +43,8 @@ input,select{background:var(--surface);border:1px solid var(--line);padding:0 13
 .stop h3{line-height:1.3;margin:3px 0 5px}
 .stop .content{flex:1;min-width:0}
 .stop p,.stop h3,.content{user-select:text;-webkit-user-select:text}
+.road-tools{display:flex;align-items:center;gap:4px 14px;flex-wrap:wrap}
+.road-tools button{font-size:14px;color:var(--hi);min-height:44px}
 .stop a,.text-action{font-size:14px;color:var(--hi)}
 .stop a{min-height:44px;margin-bottom:-9px}
 .status{min-height:48px;color:var(--green);font-weight:600;display:flex;align-items:center;gap:7px;margin:12px 0 0;font-size:14px}

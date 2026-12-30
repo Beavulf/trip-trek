@@ -2,6 +2,15 @@ import {
   forgetOfflineTrip, notifyOfflineChange, offlineGeneration, readOfflineUser, travelPackKey,
 } from "./offline-copy";
 import { timeSortRank } from "./time-of-day";
+import { validLocation } from "./map-location";
+import { resolveCityCoords } from "./city-coords";
+import { amapSearchUrl, directionsUrl, googleSearchUrl, searchInChina, type RouteDayPoints } from "./place-links";
+
+// В данных старых мест 0,0 означает, что точку на карте не выбирали.
+function coordinates({ lat, lng }: { lat?: unknown; lng?: unknown }) {
+  if (typeof lat !== "number" || typeof lng !== "number" || (!lat && !lng)) return null;
+  return validLocation({ lat, lng }) ? { lat, lng } : null;
+}
 
 function text(value: unknown): string {
   if (typeof value !== "string") throw new Error("Не удалось прочитать данные поездки");
@@ -18,6 +27,15 @@ function list(value: unknown) {
   return value as Record<string, unknown>[];
 }
 
+// Снимки до появления расписания и встроенный пример содержат только timeOfDay.
+function savedTiming(place: Record<string, unknown>): { startMinute?: number | null; fixed?: boolean | null } {
+  const start = place.startMinute;
+  if (typeof start !== "number" || !Number.isInteger(start) || start < 0 || start >= 1440) {
+    return { startMinute: null, fixed: null };
+  }
+  return { startMinute: start, fixed: place.fixed === true };
+}
+
 // Явный список полей. Не сохраняем брони, ссылки, контакты, заметки и цены.
 // Повторяем разбор и при чтении, чтобы повреждённая запись не сломала «Инфо».
 function project(days: unknown, stays: unknown, phrases: unknown) {
@@ -25,8 +43,10 @@ function project(days: unknown, stays: unknown, phrases: unknown) {
     days: list(days).map((d, index) => ({
       dayNumber: Number.isSafeInteger(d.dayNumber) && Number(d.dayNumber) > 0 ? Number(d.dayNumber) : index + 1,
       date: date(d.date), city: text(d.city), title: text(d.title),
+      ...(typeof d.cityKey === "string" && d.cityKey ? { cityKey: d.cityKey } : {}),
       places: list(d.places).map(p => ({
         name: text(p.name), address: text(p.address ?? ""), timeOfDay: text(p.timeOfDay ?? ""),
+        ...savedTiming(p),
         lat: Number.isFinite(p.lat) ? Number(p.lat) : null,
         lng: Number.isFinite(p.lng) ? Number(p.lng) : null,
       })).sort((a,b) => timeSortRank(a.timeOfDay) - timeSortRank(b.timeOfDay)),
@@ -34,6 +54,7 @@ function project(days: unknown, stays: unknown, phrases: unknown) {
     stays: list(stays).map(s => ({
       name: text(s.name), nameLocal: text(s.nameLocal ?? ""), address: text(s.address ?? ""),
       city: text(s.city ?? ""), checkIn: date(s.checkIn), checkOut: date(s.checkOut),
+      ...coordinates(s),
       checkInTime: text(s.checkInTime ?? ""), checkOutTime: text(s.checkOutTime ?? ""),
     })),
     phrases: list(phrases).map(p => ({
@@ -45,6 +66,66 @@ function project(days: unknown, stays: unknown, phrases: unknown) {
 export { project as projectTravelPack };
 
 export type TravelPack = ReturnType<typeof project> & { saved: string; title: string; canEdit: boolean; currency: string };
+
+// Сутки с момента сохранения, независимо от местной полуночи и перехода на летнее время.
+export function travelPackReviewAt(saved: string) {
+  return Date.parse(saved) + 24 * 60 * 60 * 1000;
+}
+
+// Сравниваем только то, что попадёт в копию. Счётчики, заметки и статусы
+// посещения не требуют обновления. Старый кэш не отменяет свежее сохранение.
+export function travelRouteChanged(pack: TravelPack, route: {
+  meta: { title: string; currency: string }; days: unknown;
+} | undefined, updatedAt: number) {
+  if (!route || !(updatedAt > Date.parse(pack.saved))) return false;
+  try {
+    const days = project(route.days, [], []).days;
+    return pack.title !== route.meta.title || pack.currency !== route.meta.currency ||
+      JSON.stringify(days) !== JSON.stringify(pack.days);
+  } catch {
+    return false;
+  }
+}
+
+type Destination = TravelPack["days"][number]["places"][number] | TravelPack["stays"][number];
+export interface TravelDestination {
+  display: string;
+  copy: string;
+  kind: "адрес" | "координаты" | "название";
+  url: string;
+}
+
+// Открытая копия может принадлежать другой поездке. Страну для поиска
+// определяем по её маршруту, без обращения к активной поездке или к сети.
+export function travelDestinations(days: TravelPack["days"]) {
+  let route: RouteDayPoints[] | undefined;
+  const cities = new Map<string, boolean>();
+  function search(city: string, query: string) {
+    route ??= days.map(d => {
+      const center = d.cityKey && resolveCityCoords(d.cityKey);
+      return {
+        city: d.city.trim(), cityKey: center && coordinates(center) ? d.cityKey : undefined,
+        places: d.places.flatMap(p => coordinates(p) ?? []),
+      };
+    });
+    if (!cities.has(city)) cities.set(city, searchInChina(city, route));
+    const url = cities.get(city) ? amapSearchUrl : googleSearchUrl;
+    return url([city, query].filter(Boolean).join(" "));
+  }
+  return (item: Destination, city: string): TravelDestination => {
+    const point = coordinates(item);
+    const name = ("nameLocal" in item && item.nameLocal.trim()) || item.name.trim();
+    const address = item.address.trim();
+    const location = point ? `${point.lat}, ${point.lng}` : "";
+    const copy = address || location || name;
+    const url = point ? directionsUrl({ ...point, name: name || location })
+      : copy ? search(city.trim(), copy) : "";
+    return {
+      display: address || location, copy, url,
+      kind: address ? "адрес" : location ? "координаты" : "название",
+    };
+  };
+}
 
 export function travelPackSource(tripId: string, userId: string) {
   try {

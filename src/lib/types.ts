@@ -28,6 +28,11 @@ export interface Place {
   lng: number;
   dayId: string;
   timeOfDay: string | null;
+  /** Старые копии маршрута могут не содержать расписание. */
+  startMinute?: number | null;
+  durationMin?: number | null;
+  travelMin?: number | null;
+  fixed?: boolean;
   status: "planned" | "visited" | "current";
   budget: number | null;
   address: string | null;
