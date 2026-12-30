@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { canInviteToTrip, newTripCode, withTripMembers } from "@/lib/trip-members";
 import { requireTripMember } from "@/lib/api-auth";
 import { calculateCurrentDayNumber } from "@/lib/trip-days";
 import { publish } from "@/lib/ws-bus";
@@ -112,9 +113,7 @@ export async function GET(req: NextRequest) {
   const isReplacementOnly = (s: string) => /^[\uFFFD\s]*$/.test(s);
   // PII (аудит 2026-09-13): email участников — только владельцу, а не всем подряд
   const isOwner = membership!.role === "owner";
-  // Приглашать могут все участники, пока владелец не запретил; при запрете код
-  // не-владельцам не отдаём вовсе — без кода нет и приглашения (join только по коду)
-  const canInvite = isOwner || trip.allowMemberInvites;
+  const canInvite = canInviteToTrip(membership.role, trip.allowMemberInvites);
   const visitedMap = new Map(visitedByDay.map((v) => [v.dayId, v._count._all]));
   const participants = members.map((m) => ({
     id: m.userId,
@@ -197,13 +196,15 @@ export async function PATCH(req: NextRequest) {
   }
 
   const body = await req.json().catch(() => ({}));
-  const { status, title, allowMemberInvites } = body as {
+  const { status, title, allowMemberInvites, rotateInvite } = (body ?? {}) as {
+    rotateInvite?: boolean;
     status?: string;
     title?: string;
     allowMemberInvites?: boolean;
   };
 
-  const data: { status?: string; title?: string; allowMemberInvites?: boolean } = {};
+  const data: { status?: string; title?: string; allowMemberInvites?: boolean; inviteCode?: string } = {};
+  if (rotateInvite === true) data.inviteCode = newTripCode();
   if (status !== undefined) {
     if (!status || !TRIP_STATUSES.includes(status)) {
       return NextResponse.json({ error: "status: planning | active | completed" }, { status: 400 });
@@ -222,7 +223,16 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "Нечего обновлять: жду status, title или allowMemberInvites" }, { status: 400 });
   }
 
-  const updated = await db.trip.update({ where: { id: tripId }, data });
+  const updated = await withTripMembers(tripId, async (tx, members) => {
+    if (!members.some(m => m.role === "owner" && m.userId === user.id)) return null;
+    if (allowMemberInvites === false) {
+      // Спрятать поле недостаточно, у участников могла остаться старая ссылка.
+      const prev = await tx.trip.findUnique({ where: { id: tripId }, select: { allowMemberInvites: true } });
+      if (prev?.allowMemberInvites) data.inviteCode = newTripCode();
+    }
+    return tx.trip.update({ where: { id: tripId }, data });
+  });
+  if (!updated) return NextResponse.json({ error: "Поездку меняет только владелец" }, { status: 403 });
   publish(tripId, "trip:updated", {});
   return NextResponse.json({
     ok: true,

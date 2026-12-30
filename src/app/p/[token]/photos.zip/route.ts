@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { rateLimitMiddleware } from "@/lib/rate-limit";
+import { uploadKind } from "@/lib/upload-access";
 import { UPLOADS_ROOT } from "@/lib/storage/root";
 import { PUBLIC_PHOTO_ORDER } from "@/lib/public-photos";
 import { PUBLIC_PHOTO_WHERE, activeShareWhere } from "@/lib/public-share";
@@ -57,6 +58,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ token: stri
     for (let i = 0; i < photos.length; i++) {
       const photo = photos[i];
       // url формата "/uploads/<uuid>.<ext>": basename отсекает любые пути
+      if (uploadKind(photo.url) !== "photo") continue;
       const file = path.basename(photo.url);
       const ext = path.extname(file);
       const base = [

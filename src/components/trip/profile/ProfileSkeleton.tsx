@@ -29,6 +29,7 @@ export function ProfileSkeleton() {
         </div>
       </div>
 
+      <Skeleton className={`h-[70px] w-full rounded-2xl ${pulse}`} />
       {/* Карточка подписки */}
       <Skeleton className={`h-28 w-full rounded-2xl ${pulse}`} />
 

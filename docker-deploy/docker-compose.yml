@@ -34,10 +34,11 @@ services:
       # Можно задать список через запятую или "*" (разрешить всем — не рекомендуется)
       - WS_ALLOWED_ORIGINS=${WS_ALLOWED_ORIGINS:-}
       - NODE_ENV=production
+      - UPLOADS_DIR=/app/var/uploads
       - PORT=3000
       - HOSTNAME=0.0.0.0
     volumes:
-      - triptrek-uploads:/app/public/uploads
+      - triptrek-uploads:/app/var/uploads
     # host.docker.internal -> хост: там слушает postfix :25 (письма сброса пароля)
     extra_hosts:
       - "host.docker.internal:host-gateway"

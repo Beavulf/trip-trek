@@ -87,6 +87,43 @@ describe.skipIf(!database)("Поездка, чат и публичная ссы�
     expect((await share.POST(req(editor, tripId, "POST", { tripId, enabled: true }))).status).toBe(403);
   });
 
+  it("закрытые настройки приглашений не попадают в список, детали и ответ бюджета", async () => {
+    const { tripId, users: [owner, editor, viewer], patch } = await create(["owner", "member", "viewer"]);
+    const tripsApi = await import("../trips/route");
+    const detailApi = await import("../trips/[tripId]/route");
+    const tripApi = await import("../trip/route");
+    const budget = await import("../trip/budget/route");
+    const getCode = async () => (await db.trip.findUniqueOrThrow({ where: { id: tripId } })).inviteCode;
+    const update = (id: string, data: object) => tripApi.PATCH(req(id, tripId, "PATCH", data));
+    const list = async (id: string) => (await (await tripsApi.GET(req(id, tripId, "GET"))).json())[0];
+    await share.POST(req(owner, tripId, "POST", { tripId, enabled: true }));
+    const first = await getCode();
+    expect((await list(editor)).inviteCode).toBe(first);
+    const viewerTrip = await list(viewer);
+    expect(viewerTrip.inviteCode).toBeNull();
+    expect(viewerTrip).not.toHaveProperty("shareToken");
+    const detail = await detailApi.GET(req(viewer, tripId, "GET"), { params: Promise.resolve({ tripId }) });
+    const data = await detail.json();
+    expect(data).not.toHaveProperty("shareToken");
+    expect(data).not.toHaveProperty("inviteCode");
+    expect((await update(editor, { rotateInvite: true })).status).toBe(403);
+    expect((await update(owner, { allowMemberInvites: false })).status).toBe(200);
+    const locked = await getCode();
+    expect(locked).not.toBe(first);
+    expect((await list(editor)).inviteCode).toBeNull();
+    const result = await budget.PATCH(req(editor, tripId, "PATCH", { tripId, totalBudget: 10 }));
+    expect(result.status).toBe(200);
+    const change = await result.json();
+    expect(change).not.toHaveProperty("shareToken");
+    expect(change).not.toHaveProperty("inviteCode");
+    await update(owner, { rotateInvite: true });
+    const rotated = await getCode();
+    expect(rotated).not.toBe(locked);
+    await update(owner, { allowMemberInvites: true });
+    expect((await patch(owner, editor, { role: "viewer" })).status).toBe(200);
+    expect(await getCode()).not.toBe(rotated);
+  });
+
   it("нельзя понизить себя и оставить поездку без владельца, при двух передачах побеждает одна", async () => {
     const { tripId, users: [owner, a, b], patch } = await create(["owner", "member", "member"]);
     expect((await patch(owner, owner, { role: "member" })).status).toBe(400);
@@ -117,10 +154,29 @@ describe.skipIf(!database)("Поездка, чат и публичная ссы�
     expect(messages.at(-1).reactions["👍"].sort()).toEqual([owner, editor].sort());
   });
 
+  it("импорт берёт миниатюру и видимость из исходной поездки её владельца", async () => {
+    const { tripId, users: [owner] } = await create(["owner"]);
+    const day = await db.day.create({ data: { tripId, dayNumber: 1, date: new Date(), city: "Порту", cityKey: "porto", title: "Порту" } });
+    const url = "/uploads/" + randomBytes(10).toString("hex") + ".jpg";
+    const thumbUrl = url.replace(".jpg", "-thumb.jpg");
+    await db.photo.create({ data: { tripId, dayId: day.id, url, thumbUrl, hiddenFromPublic: true } });
+    await db.user.update({ where: { id: owner }, data: { plan: "premium" } });
+    const backup = await import("../trip/import/route");
+    const result = await backup.POST(req(owner, tripId, "POST", {
+      trip: { title: "Копия", startDate: day.date }, days: [day],
+      photos: [{ url, thumbUrl: "/uploads/test-a.jpg", dayId: day.id, hiddenFromPublic: false }],
+    }));
+    expect(result.status).toBe(200);
+    const copy = await result.json();
+    trips.push(copy.tripId);
+    expect(copy.skippedMedia).toBe(0);
+    expect(await db.photo.findFirst({ where: { tripId: copy.tripId } })).toMatchObject({ url, thumbUrl, hiddenFromPublic: true });
+  });
+
   it("гость не видит скрытых фото и путей хранилища, предыдущий адрес отозван сразу после замены", async () => {
     const { tripId, users: [owner] } = await create(["owner"]);
     const day = await db.day.create({ data: { tripId, dayNumber: 1, date: new Date(), city: "Порту", cityKey: "porto", title: "Порту" } });
-    const visible = await db.photo.create({ data: { tripId, dayId: day.id, url: "/uploads/test-a.jpg" } });
+    const visible = await db.photo.create({ data: { tripId, dayId: day.id, url: "/uploads/test-a.jpg", lat: 51.123, lng: 24.456 } });
     const hidden = await db.photo.create({ data: { tripId, dayId: day.id, url: "/uploads/test-b.jpg", hiddenFromPublic: true } });
     const set = (patch: object) => share.POST(req(owner, tripId, "POST", { tripId, enabled: true, ...patch }));
     const { token } = await (await set({ allowDownload: false })).json();
@@ -129,10 +185,19 @@ describe.skipIf(!database)("Поездка, чат и публичная ссы�
     const response = await (await photos.GET(guest, { params })).json();
     expect(response.photos.map((p: { id: string }) => p.id)).toEqual([visible.id]);
     expect(JSON.stringify(response)).not.toContain("/uploads/");
+    expect(response.photos[0]).toMatchObject({ lat: null, lng: null });
+    await set({ photoGps: true });
+    const withGps = await (await photos.GET(guest, { params })).json();
+    expect(withGps.photos[0]).toMatchObject({ lat: 51.123, lng: 24.456 });
+    expect((await photos.HEAD(guest, { params })).headers.get("X-Share-Privacy")).toBe("1");
     expect((await image.GET(guest, { params: Promise.resolve({ token, photoId: hidden.id }) })).status).toBe(404);
     expect((await zip.GET(guest, { params })).status).toBe(403);
     expect((await photos.HEAD(guest, { params })).headers.get("X-Photos-Count")).toBe("1");
-    await set({ rotate: true });
+    const rotated = await (await set({ rotate: true })).json();
+    await set({ enabled: false });
+    const reopened = await (await set({})).json();
+    expect(reopened.token).not.toBe(rotated.token);
+    expect(new Date(reopened.expiresAt).getTime() - Date.now()).toBeGreaterThan(6 * 86400000);
     expect((await photos.GET(guest, { params })).status).toBe(404);
     expect((await photos.HEAD(guest, { params })).status).toBe(404);
     expect((await zip.GET(guest, { params })).status).toBe(404);

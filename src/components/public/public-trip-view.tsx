@@ -72,6 +72,7 @@ export interface PublicTrip {
   endDate: string | null;
   totalDays: number;
   allowDownload: boolean;
+  privacyKey?: number;
   expiresAt?: string | null;
   hearts: number;
   /** Всего фото в поездке; в photos лежит первая партия, остальное докачивается фоном */

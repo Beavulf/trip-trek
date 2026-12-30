@@ -67,8 +67,9 @@ RUN --mount=type=cache,target=/root/.bun/install/cache \
 # только в uploads и в node_modules/.prisma + @prisma (prisma generate в
 # entrypoint). chown только записываемых путей: полный `chown -R /app`
 # через файловую прослойку Docker Desktop на Windows занимал десятки минут.
-RUN mkdir -p /app/public/uploads/avatars /app/public/uploads/foods \
-  && chown -R bun:bun /app/public/uploads /app/node_modules/.prisma /app/node_modules/@prisma /app/node_modules/prisma
+ENV UPLOADS_DIR=/app/var/uploads
+RUN mkdir -p /app/var/uploads/avatars /app/var/uploads/feedback \
+  && chown -R bun:bun /app/var/uploads /app/node_modules/.prisma /app/node_modules/@prisma /app/node_modules/prisma
 USER bun
 
 COPY --chown=bun:bun docker-deploy/entrypoint.sh /entrypoint.sh

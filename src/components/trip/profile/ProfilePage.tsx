@@ -7,7 +7,7 @@ import { MotionConfig } from "framer-motion";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth as useSession } from "@/hooks/use-auth";
 import { SessionError } from "@/components/auth/session-error";
-import { ChevronLeft, Loader2, LogOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, Loader2, LogOut, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -36,6 +36,10 @@ import { useAdminStats } from "@/hooks/use-admin-stats";
 import { clearOfflineData } from "@/lib/offline-copy";
 import { detachPushForSignOut } from "@/lib/device-push";
 import { pendingExpenseCount } from "@/lib/budget/offline-expenses";
+import { deferredSheet } from "../deferred-sheet";
+
+const SecuritySheet = deferredSheet("profile-security", () =>
+  import("./SecuritySheet").then(m => m.SecuritySheet));
 
 // Предел размера фото профиля — как на сервере (api/user/avatar)
 const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
@@ -59,6 +63,7 @@ function ProfileScreen({ android }: { android: ReactNode }) {
   const [bugOpen, setBugOpen] = useState(false);
   const [signOut, setSignOut] = useState<{ user: string; pending: number } | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [securityUser, setSecurityUser] = useState("");
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
@@ -71,7 +76,12 @@ function ProfileScreen({ android }: { android: ReactNode }) {
     queryFn: async () => {
       const r = await fetch("/api/user");
       if (!r.ok) throw new Error("fetch profile");
-      return r.json();
+      const current: UserProfile = await r.json();
+      if (current.id !== userId) {
+        void qc.invalidateQueries({ queryKey: ["auth-session"] });
+        throw new Error("Сменился аккаунт");
+      }
+      return current;
     },
     enabled: !!userId,
   });
@@ -161,6 +171,8 @@ function ProfileScreen({ android }: { android: ReactNode }) {
     }
   };
 
+  const askSignOut = () => setSignOut({ user: userId, pending: pendingExpenseCount(userId) });
+
   const openTrip = (tripId: string) => {
     setTripId(tripId);
     ["trip", "days", "expenses", "photos", "journal", "board", "checklist", "info", "phrases", "foods", "budget-plan"]
@@ -209,6 +221,20 @@ function ProfileScreen({ android }: { android: ReactNode }) {
           <>
             <ProfileHeader profile={profile} onEdit={() => setEditOpen(true)} />
 
+            <button type="button" className="flex w-full items-center gap-3 rounded-2xl border bg-card p-3.5 text-left transition-colors hover:bg-accent/50"
+              onClick={() => setSecurityUser(userId)} aria-haspopup="dialog" aria-label="Безопасность">
+              <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
+                <ShieldCheck className="size-5" aria-hidden />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold">Безопасность</span>
+                <span className="block text-xs text-muted-foreground">Пароль, вход по коду, устройства и копии</span>
+              </span>
+              <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+            </button>
+            <SecuritySheet key={userId} profile={profile} open={securityUser === userId}
+              onOpenChange={open => setSecurityUser(open ? userId : "")} onSignOut={askSignOut} />
+
             {profile.isPremium ? (
               <PremiumActiveCard profile={profile} />
             ) : (
@@ -250,7 +276,7 @@ function ProfileScreen({ android }: { android: ReactNode }) {
 
             <button
               type="button"
-              onClick={() => setSignOut({ user: userId, pending: pendingExpenseCount(userId) })}
+              onClick={askSignOut}
               className="w-full min-h-12 rounded-2xl bg-destructive/10 text-destructive border border-destructive/20 font-medium flex items-center justify-center gap-2 hover:bg-destructive/20 transition-colors active:scale-[0.98]"
             >
               <LogOut className="size-4" />

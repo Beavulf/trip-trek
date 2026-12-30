@@ -1,13 +1,14 @@
-#!/bin/sh
+#!/bin/bash
 # TripTrek — ночной бэкап (запускается cron'ом на хосте, см. DEPLOY.md).
 # Хранилище локальное (ADR-0003-amended), поэтому бэкапим ДВЕ вещи:
 #   1) дамп Postgres            (docker exec pg_dump)
-#   2) архив /app/public/uploads (том triptrek-uploads: фото/аватары/блюда)
+#   2) архив /app/var/uploads (том triptrek-uploads: фото/аватары/блюда)
 # И отправляем их наружу через rclone (внешний S3-совместимый bucket).
 #
 # Требования на хосте: rclone с настроенным remote `triptrek-backup`.
 
-set -eu
+set -euo pipefail
+umask 077
 
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/triptrek}"
 REMOTE="${RCLONE_REMOTE:-triptrek-backup}"
@@ -17,10 +18,19 @@ mkdir -p "$BACKUP_DIR"
 echo "[backup] pg_dump…"
 docker exec triptrek-db pg_dump -U triptrek triptrek | gzip > "$BACKUP_DIR/db-$STAMP.sql.gz"
 
+gzip -t "$BACKUP_DIR/db-$STAMP.sql.gz"
+
 echo "[backup] uploads tar (частями по 40MB — лимит одного файла на free-тарифе Supabase)…"
-docker run --rm --volumes-from triptrek-app \
+docker run --rm --volumes-from triptrek-app:ro \
   -v "$BACKUP_DIR":/backup alpine \
-  sh -c "tar czf - -C /app/public uploads | split -b 40m - /backup/uploads-$STAMP.tar.gz.part-"
+  sh -ec '
+    set -o pipefail
+    root=/app/var
+    if [ ! -d "$root/uploads" ]; then root=/app/public; fi
+    tar czf - -C "$root" uploads | split -b 40m - "/backup/uploads-$1.tar.gz.part-"
+  ' sh "$STAMP"
+# При ошибке любой части архива не приступаем к ротации.
+cat "$BACKUP_DIR"/uploads-"$STAMP".tar.gz.part-* | tar tzf - >/dev/null
 
 # Ротация ДО загрузки — иначе на 8-й день загрузка нового архива упирается
 # в потолок free-квоты 1GB, падает по set -e до чистки и бэкап ломается

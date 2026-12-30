@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import jwt from "jsonwebtoken";
 import { db } from "@/lib/db";
+import type { IncomingMessage } from "node:http";
+import { checkDeviceSession, type SessionStamp } from "./device-sessions";
+export { sessionIsCurrent, type SessionStamp } from "./device-sessions";
 
 // ============================================
 // API Auth Helpers
@@ -9,20 +12,10 @@ import { db } from "@/lib/db";
 // Cookie: "next-auth.session-token" contains JWT signed with NEXTAUTH_SECRET
 // ============================================
 
-export interface SessionStamp {
-  iat?: number;
-  passwordVersion?: number | null;
-}
-
-/** При смене пароля за одну секунду iat одинаков у старой и новой сессии.
- * Свежие токены привязаны к точной метке из БД. Для прежних оставляем проверку по времени. */
-export function sessionIsCurrent(token: SessionStamp, changedAt: Date | null): boolean {
-  if (token.passwordVersion !== undefined) return token.passwordVersion === (changedAt?.getTime() ?? null);
-  return !changedAt || (typeof token.iat === "number" && token.iat * 1000 >= changedAt.getTime());
-}
-
 interface AuthUser {
   id: string;
+  sessionId: string;
+  sessionExpiresAt: number;
   name: string;
   email: string;
   emoji?: string;
@@ -52,32 +45,46 @@ export function getJwtSecret(): string {
   return secret;
 }
 
-/**
- * Extract user from request cookie (JWT)
- * Returns null if not authenticated
- */
-export async function getUserFromRequest(req: NextRequest): Promise<AuthUser | null> {
+async function authenticate(token: string | undefined, userAgent: string): Promise<AuthUser | null> {
+  if (!token) return null;
   let decoded: AuthUser & SessionStamp;
   try {
-    const token = req.cookies.get("next-auth.session-token")?.value;
-    if (!token) return null;
-
     const secret = getJwtSecret();
     // algorithms задан жёстко: не даём токену притвориться другим алгоритмом,
     // если кто-то подсовывает ключ в другом формате
     decoded = jwt.verify(token, secret, { algorithms: ["HS256"] }) as AuthUser & SessionStamp;
 
-    if (!decoded?.id) return null;
+    if (!decoded || typeof decoded.id !== "string" || !decoded.id) return null;
   } catch {
     return null;
   }
 
   // Сбой БД должен дойти до requireUser, иначе клиент примет ошибку за выход.
-  const row = await db.user.findUnique({
-    where: { id: decoded.id },
-    select: { passwordChangedAt: true },
-  });
-  return row && sessionIsCurrent(decoded, row.passwordChangedAt) ? decoded : null;
+  const session = await checkDeviceSession(token, decoded, userAgent);
+  return session ? { ...decoded, ...session } : null;
+}
+
+// Дедупликация только в пределах одного HTTP-запроса, без кэша между запросами.
+const verified = new WeakMap<object, Promise<AuthUser | null>>();
+
+export function getUserFromRequest(req: NextRequest): Promise<AuthUser | null> {
+  const prior = verified.get(req);
+  if (prior) return prior;
+  const result = authenticate(req.cookies.get("next-auth.session-token")?.value, req.headers.get("user-agent") ?? "");
+  verified.set(req, result);
+  return result;
+}
+
+export function getUserFromIncomingMessage(req: IncomingMessage): Promise<AuthUser | null> {
+  const prior = verified.get(req);
+  if (prior) return prior;
+  const raw = /(?:^|;\s*)next-auth\.session-token=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
+  if (!raw) return Promise.resolve(null);
+  let token: string;
+  try { token = decodeURIComponent(raw); } catch { return Promise.resolve(null); }
+  const result = authenticate(token, req.headers["user-agent"] ?? "");
+  verified.set(req, result);
+  return result;
 }
 
 /**

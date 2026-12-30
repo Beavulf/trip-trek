@@ -19,7 +19,7 @@ vi.mock("@/lib/api-auth", () => ({
   requireTripEditor: fake.editor,
 }));
 vi.mock("@/lib/ws-bus", () => ({ publish: fake.publish }));
-vi.mock("@/lib/storage", () => ({ put: fake.put, remove: fake.discard }));
+vi.mock("@/lib/storage", () => ({ MAX_BYTES: { photo: 20 * 1024 * 1024 }, put: fake.put, remove: fake.discard }));
 vi.mock("@/lib/disk-space", () => ({ diskLevel: () => "ok", readDiskSpaceCached: async () => null }));
 vi.mock("@/lib/storage/root", () => ({ UPLOADS_ROOT: () => "" }));
 vi.mock("@/lib/rate-limit", () => ({ limit: () => ({ ok: true }) }));

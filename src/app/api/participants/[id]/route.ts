@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireTripEditor, requireTripOwner } from "@/lib/api-auth";
 import { tripMemberCapacity } from "@/lib/trip-join";
-import { resolveMember, withTripMembers } from "@/lib/trip-members";
+import { newTripCode, resolveMember, withTripMembers } from "@/lib/trip-members";
 import { notifyUser } from "@/lib/notify";
 import { publish, evictUserFromTrip } from "@/lib/ws-bus";
 import { userRateLimit } from "@/lib/rate-limit";
@@ -54,6 +54,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       if (body.role === "owner" && target.id !== caller.id) {
         await tx.tripMember.update({ where: { id: caller.id }, data: { role: "member" } });
       }
+      if (body.role === "viewer" && target.role === "member") {
+        await tx.trip.updateMany({ where: { id: existing.tripId, allowMemberInvites: true }, data: { inviteCode: newTripCode() } });
+      }
       data.role = body.role;
     }
     return tx.tripMember.update({ where: { id: target.id }, data });
@@ -84,6 +87,8 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     if (target.role === "owner") {
       return NextResponse.json({ error: "Сначала передайте владение другому участнику" }, { status: 400 });
     }
+    // Исключённый участник не сможет сразу войти снова по сохранённой ссылке.
+    await tx.trip.update({ where: { id: existing.tripId }, data: { inviteCode: newTripCode() } });
     return tx.tripMember.delete({ where: { id: target.id }, include: { trip: { select: { title: true } } } });
   });
   if (member instanceof NextResponse) return member;

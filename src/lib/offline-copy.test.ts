@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cancelRejectedExpense, pendingExpenseCount, pendingExpenses, queueExpense, uploadExpenses } from "./budget/offline-expenses";
 import { otherSavedTrips, parseTravelPack, saveTravelPack, travelPackSource } from "./travel-pack";
-import { clearOfflineData, forgetOfflineTrip, fetchSession, fetchWithOfflineCopy, readOfflineCopy, readOfflineUser, saveOfflineCopy, saveOfflineUser } from "./offline-copy";
+import { clearOfflineData, forgetOfflineTrip, fetchSession, fetchWithOfflineCopy, readOfflineCopy, readOfflineUser, reviewTripCopies, saveOfflineCopy, saveOfflineUser, syncTicketTrips, ticketChangeKey, ticketGrant } from "./offline-copy";
+import { draftKey, readDraft, writeDraft } from "./form-draft";
 
 function fakeStorage(): Storage {
   const m = new Map<string, string>();
@@ -33,6 +34,77 @@ describe("копия на устройстве", () => {
     tripId: "t1", paidById: "me", category: "other", description: "Поезд",
     originalAmount: 20, originalCurrency: "EUR",
   };
+
+  it("очистка выбранной поездки сохраняет билеты без согласия на их удаление, черновики и очередь", async () => {
+    saveOfflineUser({ id: "me" });
+    syncTicketTrips("me", ["t1","t2"].map(id => ({ id, members: [{userId: "me"}] })));
+    const grant = ticketGrant("me", "t1");
+    const draft = draftKey("journal", "t1", "me");
+    writeDraft(draft, {text: "черновик"});
+    expect(queueExpense(spend)).toBe(true);
+    saveOfflineCopy("info", "t2", ["другая поездка"]);
+    saveOfflineCopy("info", "t1", ["адрес"]);
+    saveOfflineCopy("checklist", "t1", ["виза"]);
+    const value = JSON.stringify({userId:"me", tripId:"t1"});
+    localStorage.setItem("tt_offline_mobile_owner", "me");
+    localStorage.setItem("tt_offline_mobile_pack_t1", value);
+    localStorage.setItem("tt_offline_pack_t1", value);
+    localStorage.setItem("tt_offline_seen_t1", "[]");
+    const review = reviewTripCopies("me","t1");
+    expect(review.labels).toHaveLength(5);
+    await review.clear();
+    expect(reviewTripCopies("me", "t1").labels).toEqual([]);
+    expect(readOfflineCopy("info","t2")).toEqual(["другая поездка"]);
+    expect(readDraft(draft)).toEqual({text:"черновик"});
+    expect(pendingExpenses("me", "t1")).toHaveLength(1);
+    expect(ticketGrant("me","t1")).toBe(grant);
+  });
+
+  it("отдельное подтверждение билетов сбрасывает допуск одной поездки, изменение списка требует нового согласия", async () => {
+    saveOfflineUser({ id: "me" });
+    syncTicketTrips("me", ["t1","t2"].map(id => ({ id, members: [{userId: "me"}] })));
+    const old = reviewTripCopies("me", "t1");
+    const second = ticketGrant("me","t2");
+    localStorage.setItem(ticketChangeKey("me","t1"), "new");
+    const purge = vi.fn(async () => {});
+    await expect(old.clear(purge)).rejects.toThrow("изменились");
+    expect(purge).not.toHaveBeenCalled();
+    expect(ticketGrant("me","t1")).toBe(old.grant);
+    await reviewTripCopies("me", "t1").clear(purge);
+    expect(purge).toHaveBeenCalledOnce();
+    expect(ticketGrant("me","t1")).toBeTruthy();
+    expect(ticketGrant("me","t1")).not.toBe(old.grant);
+    expect(ticketGrant("me","t2")).toBe(second);
+  });
+
+  it("не очищает чужой план и отменяет устаревшее подтверждение после изменения данных, аккаунта или членства", async () => {
+    saveOfflineUser({ id: "me" });
+    syncTicketTrips("me", [{id: "t1", members: [{userId: "me"}]}]);
+    localStorage.setItem("tt_offline_pack_t1", JSON.stringify({userId:"other",tripId:"t1"}));
+    saveOfflineCopy("info", "t1", ["старый адрес"]);
+    const old = reviewTripCopies("me", "t1");
+    expect(old.labels).toEqual(["Справка"]);
+    saveOfflineCopy("info", "t1", ["новый адрес"]);
+    await expect(old.clear()).rejects.toThrow("изменились");
+    const beforeRevoke = reviewTripCopies("me", "t1");
+    syncTicketTrips("me", []);
+    await expect(beforeRevoke.clear()).rejects.toThrow("изменились");
+    const own = reviewTripCopies("me","t1");
+    saveOfflineUser({id:"other"});
+    expect(() => reviewTripCopies("me","t1")).toThrow("аккаунт");
+    await expect(own.clear()).rejects.toThrow("изменились");
+    expect(readOfflineCopy("info","t1")).toEqual(["новый адрес"]);
+    expect(localStorage.getItem("tt_offline_pack_t1")).not.toBeNull();
+  });
+
+  it("ответ справки, начатый до очистки, не воссоздаёт копию", async () => {
+    saveOfflineUser({ id: "me" });
+    saveOfflineCopy("info", "t1", ["адрес"]);
+    const pending = fetchWithOfflineCopy("info","t1",async () => json(["новее"]),parse);
+    await reviewTripCopies("me","t1").clear();
+    await pending;
+    expect(readOfflineCopy("info","t1")).toBeNull();
+  });
 
   it("перед выходом считает записи всех поездок текущего аккаунта, включая отклонённые", () => {
     saveOfflineUser({ id: "me2" });

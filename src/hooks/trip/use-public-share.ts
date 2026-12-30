@@ -11,6 +11,8 @@ export interface PublicShareState {
   enabled: boolean;
   token: string | null;
   allowDownload: boolean;
+  photoGps: boolean;
+  lodging: boolean;
   /** До какого момента ссылка действует (ISO); null — бессрочно */
   expiresAt: string | null;
   /** Срок уже вышел: гости видят «срок действия закончился» */
@@ -21,6 +23,8 @@ export type PublicSharePatch = {
   enabled?: boolean;
   rotate?: boolean;
   allowDownload?: boolean;
+  photoGps?: boolean;
+  lodging?: boolean;
   /** Продлить/установить срок: суток от сейчас (1, 7, 30, 90); null — сделать бессрочной */
   expiresInDays?: number | null;
 };
@@ -35,6 +39,8 @@ function normalize(d: Partial<PublicShareState> | null): PublicShareState {
     enabled: !!d?.enabled,
     token: d?.token ?? null,
     allowDownload: d?.allowDownload !== false,
+    photoGps: d?.photoGps === true,
+    lodging: d?.lodging === true,
     expiresAt: d?.expiresAt ?? null,
     expired: !!d?.expired,
   };

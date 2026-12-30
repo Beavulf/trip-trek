@@ -6,6 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { formatCents } from "@/lib/split/money";
 import { splitKeys } from "./api";
+import { watchSessionSocket } from "@/lib/session-socket";
 
 // Realtime «Сочтёмся»: тот же socket.io, комнаты `group:<id>`. Страницы /split и / не смонтированы
 // одновременно, поэтому свой сокет не конфликтует с useWebSocket поездки. Хаб подписывается на все свои
@@ -60,6 +61,7 @@ export function useSplitSocket(groupIds: string[], myUserId: string | undefined)
       reconnectionDelayMax: 30000,
     });
     socketRef.current = socket;
+    const stopWatchingSession = watchSessionSocket(socket, qc);
 
     // Пачка событий (несколько трат подряд) схлопывается в один рефетч на группу
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -91,6 +93,7 @@ export function useSplitSocket(groupIds: string[], myUserId: string | undefined)
     });
 
     return () => {
+      stopWatchingSession();
       timers.forEach(clearTimeout);
       socket.off("connect", onConnect);
       socket.disconnect();

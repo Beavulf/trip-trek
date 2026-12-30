@@ -19,6 +19,9 @@ model User {
   // Момент последней смены пароля: JWT с iat раньше него невалиден (см. custom-session) —
   // смена пароля выкидывает другие сессии. null = пароль не меняли, сессии не трогаем.
   passwordChangedAt DateTime?
+  legacySessionsBlocked Boolean @default(false)
+  deviceSessions DeviceSession[]
+  totp UserTotp?
   emoji      String    @default("👤")
   color      String    @default("#94a3b8")
   avatarUrl  String? // фото пользователя (загруженное)
@@ -75,6 +78,31 @@ model User {
   splitMemberships SplitMember[]
   donations     Donation[] // донаты, привязанные к юзеру (ручная или авто-сшивка)
   webmoneyPayments WebMoneyPayment[]
+}
+
+model DeviceSession {
+  id         String   @id
+  userId     String
+  device     String
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+}
+
+model UserTotp {
+  userId         String   @id
+  secretBox      String
+  enabledAt      DateTime?
+  createdAt      DateTime @default(now())
+  lastStep       Int?
+  recoveryHashes String[] @default([])
+  revision       String   @default(cuid())
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 // === Токены сброса пароля: одноразовые, TTL 60 минут. В БД — только sha256-хеш,
@@ -234,6 +262,8 @@ model Trip {
   // Публичная страница: можно ли гостям скачать ZIP всех фото (тумблер в
   // карточке «Поделиться») и счётчик гостевых сердечек /p/<token>/heart
   shareAllowDownload Boolean @default(true)
+  sharePhotoGps      Boolean @default(false)
+  shareLodging       Boolean @default(false)
   shareHearts        Int     @default(0)
   // Срок действия публичной ссылки: после этого момента страница, порции фото, ZIP и
   // сердечко закрыты, токен остаётся (продлил — тот же адрес). null — бессрочно
@@ -410,6 +440,8 @@ model Photo {
   @@index([dayId])
   @@index([placeId])
   @@index([tripId, contentHash])
+  @@index([url], type: Hash)
+  @@index([thumbUrl], type: Hash)
 }
 
 // === Трата ===
@@ -588,6 +620,7 @@ model FoodItem {
   trip Trip @relation(fields: [tripId], references: [id], onDelete: Cascade)
 
   @@index([tripId])
+  @@index([imageUrl], type: Hash)
 }
 
 // === Плановый бюджет по категории ===
@@ -671,6 +704,7 @@ model Feedback {
   messages FeedbackMessage[]
 
   @@index([status, lastActivityAt])
+  @@index([screenshotUrl], type: Hash)
   @@index([userId])
 }
 

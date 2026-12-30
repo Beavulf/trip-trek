@@ -1,8 +1,11 @@
+import { limitedForm } from "@/lib/limited-body";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { publish } from "@/lib/ws-bus";
-import { requireTripMember, requireUser, requireTripEditor } from "@/lib/api-auth";
-import { put as storagePut, remove as storageRemove, StorageError } from "@/lib/storage";
+import { foodRestoreToken, readFoodRestore } from "@/lib/food-restore";
+import { uploadKind } from "@/lib/upload-access";
+import { getJwtSecret, requireTripMember, requireUser, requireTripEditor } from "@/lib/api-auth";
+import { MAX_BYTES, put as storagePut, remove as storageRemove, StorageError } from "@/lib/storage";
 import { userRateLimit } from "@/lib/rate-limit";
 
 // GET /api/foods?tripId=...&city=...
@@ -33,11 +36,13 @@ export async function GET(req: NextRequest) {
 // P0 #3: auth + membership (было)
 // P1 #5: await emitWS
 export async function POST(req: NextRequest) {
+  const auth = await requireUser(req);
+  if (auth.response) return auth.response;
   const body = await req.json();
   const { tripId, name, nameCn, description, city, place, price, emoji } = body;
 
   // Валидация до обращения к БД: иначе невалидный tripId роняет findUnique в 500
-  if (!tripId || !name || !city) {
+  if (typeof tripId !== "string" || !tripId || !name || typeof city !== "string" || !city) {
     return NextResponse.json({ error: "tripId, name, city required" }, { status: 400 });
   }
   if (typeof name !== "string" || name.trim().length > 200) {
@@ -51,6 +56,13 @@ export async function POST(req: NextRequest) {
   const limited = userRateLimit(req, foodUser!.id, "foods", 20, 60 * 60_000);
   if (limited) return limited;
 
+  const imageUrl = body.restoreImage
+    ? readFoodRestore(getJwtSecret(), foodUser.id, tripId, body.restoreImage)
+    : null;
+  if (body.restoreImage && !imageUrl) {
+    return NextResponse.json({ error: "Срок восстановления фото истёк" }, { status: 400 });
+  }
+
   // Максимальный order
   const maxOrder = await db.foodItem.findFirst({
     where: { tripId },
@@ -61,6 +73,7 @@ export async function POST(req: NextRequest) {
   const food = await db.foodItem.create({
     data: {
       tripId,
+      imageUrl,
       name: name.trim(),
       nameCn: nameCn ? String(nameCn).slice(0, 100) : null,
       description: (description || "").slice(0, 2000),
@@ -87,12 +100,13 @@ export async function DELETE(req: NextRequest) {
   const food = await db.foodItem.findUnique({ where: { id }, select: { tripId: true } });
   if (!food) return NextResponse.json({ error: "not found" }, { status: 404 });
 
-  const { response } = await requireTripEditor(req, food.tripId);
+  const { user, response } = await requireTripEditor(req, food.tripId);
   if (response) return response;
 
-  await db.foodItem.delete({ where: { id } });
+  const deleted = await db.foodItem.delete({ where: { id } });
+  const restoreImage = foodRestoreToken(getJwtSecret(), user.id, food.tripId, deleted.imageUrl);
   await publish(food.tripId, "food:updated", {});
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, restoreImage });
 }
 
 // PATCH — multipart (photo upload) or JSON
@@ -108,10 +122,13 @@ export async function PATCH(req: NextRequest) {
     // поэтому membership-проверка — только после parse
     const auth = await requireUser(req);
     if (auth.response) return auth.response;
-    const formData = await req.formData();
-    const file = formData.get("file") as File | null;
-    const id = formData.get("id") as string;
-    if (!file || !id) return NextResponse.json({ error: "file and id required" }, { status: 400 });
+    const limited = userRateLimit(req, auth.user.id, "food-photo", 60, 60 * 60_000);
+    if (limited) return limited;
+    const { formData, error } = await limitedForm(req, MAX_BYTES.food);
+    if (error) return error;
+    const file = formData.get("file");
+    const id = formData.get("id");
+    if (!file || typeof file === "string" || typeof id !== "string" || !id) return NextResponse.json({ error: "file and id required" }, { status: 400 });
 
     // P0 #3: membership check via food.tripId
     const existing = await db.foodItem.findUnique({ where: { id }, select: { tripId: true, imageUrl: true } });
@@ -136,9 +153,10 @@ export async function PATCH(req: NextRequest) {
     await publish(food.tripId, "food:updated", {});
 
     // Старое изображение блюда больше не нужно
-    if (existing.imageUrl && existing.imageUrl !== url) {
+    if (existing.imageUrl && uploadKind(existing.imageUrl) === "food" && existing.imageUrl !== url) {
       try {
-        await storageRemove(existing.imageUrl);
+        const linked = await db.foodItem.findFirst({ where: { imageUrl: existing.imageUrl }, select: { id: true } });
+        if (!linked) await storageRemove(existing.imageUrl);
       } catch {
         // не критично
       }
@@ -163,7 +181,10 @@ export async function PATCH(req: NextRequest) {
   const data: Record<string, unknown> = {};
   if (typeof tried === "boolean") data.tried = tried;
   if (typeof rating === "number" || rating === null) data.rating = rating;
-  if (typeof imageUrl === "string" || imageUrl === null) data.imageUrl = imageUrl;
+  if (imageUrl === null) data.imageUrl = null;
+  else if (imageUrl !== undefined) {
+    return NextResponse.json({ error: "Прикрепите фото файлом" }, { status: 400 });
+  }
   if (typeof body.name === "string") {
     const name = body.name.trim();
     if (!name || name.length > 200) return NextResponse.json({ error: "name: 1–200 символов" }, { status: 400 });

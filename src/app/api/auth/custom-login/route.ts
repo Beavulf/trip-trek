@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
-import { getJwtSecret } from "@/lib/api-auth";
+import { issueLogin } from "@/lib/session-cookie";
+import { SessionUnavailable } from "@/lib/device-sessions";
 import { getMaintenanceState } from "@/lib/maintenance-state";
+import { grantRecovery, verifyLoginTotp } from "@/lib/totp-login";
 import { rateLimitMiddleware, rateLimitBlocked, rateLimitRecord, rateLimitReset } from "@/lib/rate-limit";
 
 // Хеш-пустышка: для несуществующего email всё равно гоняем bcrypt, иначе быстрый
@@ -84,8 +85,6 @@ export async function POST(req: NextRequest) {
       rateLimitRecord(failKey, LOGIN_WINDOW_MS);
       return NextResponse.json({ error: "Неверный email или пароль" }, { status: 401 });
     }
-    rateLimitReset(failKey);
-
     // Техработы: пароль верный, но вход открыт только админу. Проверяем ПОСЛЕ пароля, чтобы по ответу
     // нельзя было узнать, чей email зарегистрирован; без cookie сессии — человек не «залипнет» в
     // залогиненном состоянии за заглушкой
@@ -97,23 +96,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Генерируем JWT токен (совместимый с NextAuth)
-    const secret = getJwtSecret();
-    const token = jwt.sign(
-      {
-        id: user.id,
-        passwordVersion: user.passwordChangedAt?.getTime() ?? null,
-        name: user.name,
-        email: user.email,
-        emoji: user.emoji,
-        color: user.color,
-        plan: user.plan,
-      },
-      secret,
-      { expiresIn: "30d" }
-    );
+    const mfa = await verifyLoginTotp(user.id, body.totpCode);
+    if (!mfa.ok) {
+      // Первый шаг не сбрасывает лимит. Иначе правильным паролем можно
+      // было бы обнулять счётчик непосредственно перед каждой попыткой.
+      if (body.totpCode !== undefined) rateLimitRecord(failKey, LOGIN_WINDOW_MS);
+      return NextResponse.json({
+        requiresTotp: true,
+        error: body.totpCode === undefined ? "Введите код из приложения." :
+          "Код не подошёл или уже использован. Попробуйте новый или резервный код.",
+      }, { status: 401, headers: { "Cache-Control": "no-store" } });
+    }
+    rateLimitReset(failKey);
 
-    // Устанавливаем cookie (NextAuth использует next-auth.session-token)
+    // Генерируем JWT токен (совместимый с NextAuth)
     const response = NextResponse.json({
       id: user.id,
       name: user.name,
@@ -122,16 +118,13 @@ export async function POST(req: NextRequest) {
       color: user.color,
       plan: user.plan,
     });
-    response.cookies.set("next-auth.session-token", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 30 * 24 * 60 * 60,
-    });
+    await issueLogin(req, response, user, mfa.revision);
+    if (mfa.recovery && mfa.revision) grantRecovery(response, user.id, mfa.revision);
+    response.headers.set("Cache-Control", "private, no-store");
     return response;
   } catch (e) {
-    console.error("Custom login error:", e);
+    if (e instanceof SessionUnavailable) return NextResponse.json({ error: "Повторите вход" }, { status: 401 });
+    console.error("Custom login failed");
     return NextResponse.json({ error: "Внутренняя ошибка" }, { status: 500 });
   }
 }

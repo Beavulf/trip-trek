@@ -1,3 +1,4 @@
+import { canInviteToTrip } from "@/lib/trip-members";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/api-auth";
@@ -100,7 +101,7 @@ export async function GET(req: NextRequest) {
     totalDays: m.trip.totalDays,
     status: m.trip.status,
     // та же политика, что в GET /api/trip: без allowMemberInvites код — только владельцу
-    inviteCode: m.role === "owner" || m.trip.allowMemberInvites ? m.trip.inviteCode : null,
+    inviteCode: canInviteToTrip(m.role, m.trip.allowMemberInvites) ? m.trip.inviteCode : null,
     role: m.role,
     members: m.trip._count.members,
     places: m.trip._count.places,
@@ -218,7 +219,8 @@ export async function PATCH(req: NextRequest) {
     if (!isAvatarUploadUrl(avatarUrl)) {
       return NextResponse.json({ error: "avatarUrl: недопустимый путь" }, { status: 400 });
     }
-    data.avatarUrl = avatarUrl;
+    const own = await db.user.findFirst({ where: { id: userId, avatarUrl }, select: { id: true } });
+    if (!own) return NextResponse.json({ error: "Загрузите фото профиля файлом" }, { status: 400 });
   }
   if (avatarUrl === null) data.avatarUrl = null;
   // Ключ ИИ (BYOK): строка — установить, null — убрать. Валидация мягкая:

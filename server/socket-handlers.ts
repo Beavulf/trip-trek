@@ -5,12 +5,14 @@
 import type { Server, Socket } from "socket.io";
 import { db } from "../src/lib/db";
 import { TripRooms } from "./rooms";
+import { bindSessionLifetime } from "./ws-auth";
 
 export function setupSocketHandlers(io: Server, rooms: TripRooms): void {
   io.of("/").adapter.on("leave-room", (room: string, id: string) => {
     if (room.startsWith("trip:")) rooms.leave(room.slice(5), id);
   });
   io.on("connection", (socket: Socket) => {
+    if (!bindSessionLifetime(socket)) return;
     const userId = socket.data.userId as string;
     console.log(`[WS] Client connected: ${socket.id} (user ${userId})`);
 

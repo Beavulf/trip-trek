@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { rateLimitMiddleware } from "@/lib/rate-limit";
 import { changePassword, validatePasswordPolicy } from "@/lib/password";
 import { createHash } from "crypto";
+import { SessionUnavailable } from "@/lib/device-sessions";
 
 // POST /api/auth/reset-password — установка нового пароля по ссылке из письма.
 // Токен одноразовый: валиден = удаляем строку тем же запросом (атомарно против гонки),
@@ -33,18 +34,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Ссылка недействительна или устарела. Запросите новую." }, { status: 400 });
     }
 
-    // Одноразовость: удаление сработает ровно один раз, даже при параллельных запросах
-    const burned = await db.passwordResetToken.deleteMany({
-      where: { tokenHash, expiresAt: { gt: new Date() } },
-    });
-    if (burned.count === 0) {
-      return NextResponse.json({ error: "Ссылка недействительна или устарела. Запросите новую." }, { status: 400 });
-    }
-
-    await changePassword(row.userId, password);
+    // Погашение ссылки и отзыв сеансов входят в транзакцию смены пароля.
+    await changePassword(row.userId, password, { resetHash: tokenHash });
     return NextResponse.json({ ok: true });
   } catch (e) {
-    console.error("[reset-password] error:", e);
+    if (e instanceof SessionUnavailable) {
+      return NextResponse.json({ error: "Ссылка недействительна или устарела. Запросите новую." }, { status: 400 });
+    }
+    console.error("[reset-password] failed");
     return NextResponse.json({ error: "Не удалось изменить пароль. Попробуйте позже." }, { status: 500 });
   }
 }

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /** После возврата в открытую вкладку проверяем доступ, не скачивая весь журнал повторно. */
-export function usePublicAccess(token: string, initial: { expiresAt?: string | null; allowDownload: boolean; photosTotal: number }) {
+export function usePublicAccess(token: string, initial: { privacyKey?: number; expiresAt?: string | null; allowDownload: boolean; photosTotal: number }) {
   const [unavailable, setUnavailable] = useState<"closed" | "changed" | null>(null);
   const [expiresAt, setExpiresAt] = useState(initial.expiresAt);
   const [allowDownload, setDownload] = useState(initial.allowDownload);
@@ -14,7 +14,9 @@ export function usePublicAccess(token: string, initial: { expiresAt?: string | n
       .then((r) => {
         if (r.status === 404) setUnavailable("closed");
         if (!r.ok) return false;
-        if (r.headers.has("X-Photos-Count") && Number(r.headers.get("X-Photos-Count")) < initial.photosTotal) {
+        const privacy = r.headers.get("X-Share-Privacy");
+        if ((privacy !== null && initial.privacyKey !== undefined && Number(privacy) !== initial.privacyKey) ||
+            (r.headers.has("X-Photos-Count") && Number(r.headers.get("X-Photos-Count")) < initial.photosTotal)) {
           setUnavailable("changed");
           return false;
         }
@@ -27,7 +29,7 @@ export function usePublicAccess(token: string, initial: { expiresAt?: string | n
       .finally(() => { inFlight.current = null; });
     inFlight.current = request;
     return request;
-  }, [token, initial.photosTotal]);
+  }, [token, initial.photosTotal, initial.privacyKey]);
 
   useEffect(() => {
     if (unavailable) return;

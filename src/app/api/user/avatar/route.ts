@@ -1,7 +1,8 @@
+import { limitedForm } from "@/lib/limited-body";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/api-auth";
-import { put as storagePut, remove as storageRemove, StorageError } from "@/lib/storage";
+import { MAX_BYTES, put as storagePut, remove as storageRemove, StorageError } from "@/lib/storage";
 import { userRateLimit } from "@/lib/rate-limit";
 import { isAvatarUploadUrl } from "@/lib/avatar-presets";
 
@@ -15,10 +16,11 @@ export async function POST(req: NextRequest) {
     const limited = userRateLimit(req, userId, "avatar", 10, 60 * 60_000);
     if (limited) return limited;
 
-    const formData = await req.formData();
-    const file = formData.get("file") as File | null;
+    const { formData, error } = await limitedForm(req, MAX_BYTES.avatar);
+    if (error) return error;
+    const file = formData.get("file");
 
-    if (!file) {
+    if (!file || typeof file === "string") {
       return NextResponse.json({ error: "file required" }, { status: 400 });
     }
 

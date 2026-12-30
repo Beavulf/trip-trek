@@ -78,7 +78,15 @@ describe("proxy: «Сочтёмся» открывается в последне
 });
 
 describe("proxy: скоуп", () => {
-  it("matcher покрывает корень и «Сочтёмся»; /landing в него не входит, поэтому открыта гостю", () => {
-    expect(config.matcher).toEqual(["/", "/split", "/split/:path*"]);
+  it("файл нельзя прочитать через статику Next даже с cookie", () => {
+    for (const cookie of [undefined, "next-auth.session-token=fixture"]) {
+      const res = proxy(req("/uploads/test.jpg", cookie));
+      expect(res.status).toBe(404);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    }
+  });
+
+  it("matcher защищает загрузки, корень и «Сочтёмся», оставляя /landing открытым", () => {
+    expect(config.matcher).toEqual(["/", "/uploads/:path*", "/split", "/split/:path*"]);
   });
 });

@@ -17,6 +17,7 @@ export async function PATCH(req: NextRequest) {
   const trip = await db.trip.update({
     where: { id: tripId },
     data: { totalBudget },
+    select: { id: true, totalBudget: true, currency: true },
   });
   // Уведомляем других клиентов через WS что бюджет обновился
   await publish(tripId, "trip:updated", {});

@@ -6,7 +6,6 @@ import { QRCodeSVG } from "qrcode.react";
 import { Copy, Check, Share2, Users, Link as LinkIcon, Loader2, Lock, ScanLine } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTrip, useCurrentTripId } from "@/hooks/use-trip";
-import { useAuth } from "@/hooks/use-auth";
 import { useTripStore } from "@/lib/trip-store";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -15,7 +14,6 @@ import { MemberManager } from "./member-manager";
 export function InviteFriends({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
   const tripId = useCurrentTripId();
   const { data: trip, isLoading, isError, refetch } = useTrip();
-  const { data: session } = useAuth();
   const { setTripSwitcherOpen } = useTripStore();
   const [copied, setCopied] = useState<"link" | "code" | null>(null);
 
@@ -67,11 +65,7 @@ export function InviteFriends({ open, onOpenChange }: { open: boolean; onOpenCha
   const memberCount = members.length;
   const crowdHint = memberCount >= 5;
 
-  // Страховка на стороне клиента: владелец мог запретить приглашать, пока
-  // шторка была открыта или UI устарел; сервер в этом случае код не отдаёт
-  const myId = session?.user?.id;
-  const isOwner = !!myId && members.some((m) => m.id === myId && m.role === "owner");
-  const inviteLocked = trip?.settings.allowMemberInvites === false && !isOwner;
+  const inviteLocked = !!trip && !inviteCode;
 
   return (
     <MobileBottomSheet open={open} onOpenChange={onOpenChange} title="Пригласить друзей"
@@ -107,7 +101,7 @@ export function InviteFriends({ open, onOpenChange }: { open: boolean; onOpenCha
               <div className="py-10 text-center space-y-2 text-muted-foreground">
                 <Lock className="size-5 mx-auto" />
                 <p className="text-sm font-medium text-foreground">Приглашения ограничены</p>
-                <p className="text-xs">Приглашать новых участников может только владелец поездки.</p>
+                <p className="text-xs">Попросите владельца поездки отправить приглашение.</p>
               </div>
             ) : isLoading || !inviteCode ? (
               <div className="py-10 text-center text-sm text-muted-foreground flex items-center justify-center gap-2">

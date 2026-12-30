@@ -8,6 +8,11 @@ import { LAST_GROUP_COOKIE, isGroupId } from "@/lib/split/last-group";
 // «Сочтёмся» (/split/*) — то же, но с возвратом на тот же адрес после входа; страница приглашения
 // /split/join открыта и гостю: превью группы он должен увидеть ДО регистрации.
 export function proxy(req: NextRequest) {
+  // Штатные пути уже обслужены server/static-uploads.ts с проверкой прав.
+  // Next не должен отдавать вторую копию из старого public/uploads на локальном стенде.
+  if (req.nextUrl.pathname.startsWith("/uploads/")) {
+    return new NextResponse(null, { status: 404, headers: { "Cache-Control": "no-store" } });
+  }
   const hasSession =
     req.cookies.has("next-auth.session-token") ||
     req.cookies.has("__Secure-next-auth.session-token");
@@ -42,5 +47,5 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/split", "/split/:path*"],
+  matcher: ["/", "/uploads/:path*", "/split", "/split/:path*"],
 };

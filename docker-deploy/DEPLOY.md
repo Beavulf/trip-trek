@@ -185,7 +185,7 @@ scp triptrek-data.tgz user@vps:~/     # с машины разработки
 cd ~/trip-trek && tar xzf ~/triptrek-data.tgz
 docker compose -f docker-deploy/docker-compose.yml cp ~/triptrek/prisma/db/dev.db app:/app/dev.db 2>/dev/null || \
   docker cp prisma/db/dev.db triptrek-app:/app/dev.db
-docker cp public/uploads/. triptrek-app:/app/public/uploads/
+docker cp public/uploads/. triptrek-app:/app/var/uploads/
 
 # залить данные в Postgres (id сохраняются; скрипт откажется, если БД не пуста)
 docker exec -e SQLITE_PATH=/app/dev.db \
@@ -204,6 +204,20 @@ docker exec triptrek-app rm /app/dev.db   # чистим за собой
 cd ~/trip-trek && git pull
 docker compose -f docker-deploy/docker-compose.yml up -d --build
 ```
+
+В сборке с защитой вложений существующий именованный том `triptrek-uploads` монтируется
+в `/app/var/uploads` вне статических ресурсов Next.js. Обновляйте compose, образ приложения
+и скрипт резервного копирования вместе. Содержимое тома копировать не требуется.
+Старый скрипт резервирования ищет каталог по прежнему адресу. Новый скрипт требует Bash,
+понимает оба адреса, проверяет gzip и чтение архива до ротации.
+После выката проверьте старое фото участником и отказ без входа, а также следующий бэкап.
+При нестандартном монтировании сверьте том до пересоздания контейнера.
+Для запуска без Docker в production нужен `var/uploads` относительно рабочей папки
+или отдельный каталог `UPLOADS_DIR` за пределами public. При переходе со старого
+запуска без Docker заранее перенесите в него архив прежних загрузок и проверьте доступ.
+При внешнем Caddy отдельно сверьте лимит тела HTTP-запроса, встроенный ограничен 22 МиБ.
+Сохраните существующий NEXTAUTH_SECRET. Он нужен также для расшифровки TOTP,
+его замена требует отдельного плана восстановления второго фактора.
 
 Миграции применяются entrypoint'ом автоматически. Данные и фото на именованных
 томах — `down/up` их не трогает (проверено критерием Phase 3/5).
@@ -420,7 +434,7 @@ curl -s https://<домен>/api/health                                # db up/d
   коде — origin из NEXTAUTH_URL, явный `*` остался ручным выбором; реальную
   защиту несёт JWT-handshake, но явный origin лишним не бывает).
 - **Railway/альтернативный деплой** (railway.toml): обязательно прикрепить
-  volume к `/app/public/uploads` (или задать `UPLOADS_DIR`) — без volume
+  volume к `/app/var/uploads` (или задать `UPLOADS_DIR`) — без volume
   redeploy теряет все загруженные файлы при живых записях в БД; также помнить,
   что Caddy там отсутствует — см. первый пункт про XFF.
 - Docker-образ не содержит локальных артефактов: `.dockerignore` исключает

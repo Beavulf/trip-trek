@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { initialTripBudget } from "@/lib/budget/money";
 import { db } from "@/lib/db";
+import { canInviteToTrip } from "@/lib/trip-members";
 import { requireUser } from "@/lib/api-auth";
 import { tripCreateGate } from "@/lib/app-config";
 import { BASE_CURRENCY } from "@/lib/currencies";
@@ -15,6 +16,7 @@ export async function GET(req: NextRequest) {
     where: { userId: user!.id },
     include: {
       trip: {
+        omit: { shareToken: true },
         include: {
           // безопасный срез: без user — там bcrypt-хеш пароля и email участников
           members: { select: { userId: true, role: true, displayName: true, emoji: true, color: true } },
@@ -28,7 +30,7 @@ export async function GET(req: NextRequest) {
   const trips = memberships.map((m) => ({
     ...m.trip,
     // та же политика, что в GET /api/trip: без allowMemberInvites код — только владельцу
-    inviteCode: m.role === "owner" || m.trip.allowMemberInvites ? m.trip.inviteCode : null,
+    inviteCode: canInviteToTrip(m.role, m.trip.allowMemberInvites) ? m.trip.inviteCode : null,
     myRole: m.role,
     myDisplayName: m.displayName,
   }));

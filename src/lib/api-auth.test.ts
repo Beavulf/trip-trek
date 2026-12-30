@@ -3,7 +3,7 @@ import { NextRequest } from "next/server";
 import { GET as readSession } from "@/app/api/auth/custom-session/route";
 import { requireUser, sessionIsCurrent } from "./api-auth";
 
-vi.mock("@/lib/db", () => ({ db: { user: { findUnique: async () => { throw new Error("Offline"); } } } }));
+vi.mock("@/lib/db", () => ({ db: { deviceSession: { findUnique: async () => { throw new Error("Offline"); } } } }));
 vi.mock("jsonwebtoken", () => ({ default: { verify: () => ({ id: "local-user" }) } }));
 
 it("сбой проверки сессии отличается от выхода для API и клиента", async () => {

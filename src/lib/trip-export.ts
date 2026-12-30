@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 export async function buildTripExport(tripId: string) {
   const [trip, days, places, photos, expenses, journals, messages, checklist, info, phrases, foods, budgetPlans, lodgings] =
     await Promise.all([
-      db.trip.findUnique({ where: { id: tripId } }),
+      db.trip.findUnique({ where: { id: tripId }, omit: { shareToken: true, inviteCode: true } }),
       db.day.findMany({ where: { tripId }, orderBy: { dayNumber: "asc" } }),
       db.place.findMany({ where: { tripId }, orderBy: { order: "asc" } }),
       db.photo.findMany({ where: { tripId } }),

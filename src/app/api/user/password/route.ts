@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
-import { requireUser, getJwtSecret } from "@/lib/api-auth";
+import { requireUser } from "@/lib/api-auth";
+import { SessionUnavailable } from "@/lib/device-sessions";
 import { userRateLimit } from "@/lib/rate-limit";
 import { changePassword, validatePasswordPolicy } from "@/lib/password";
 
@@ -32,25 +32,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Текущий пароль неверен" }, { status: 400 });
     }
 
-    const passwordVersion = await changePassword(user.id, newPassword);
-
-    // Привязываем перевыпущенный токен именно к этой смене пароля.
-    const fresh = await db.user.findUnique({
-      where: { id: user.id },
-      select: { id: true, name: true, email: true, emoji: true, color: true, plan: true },
-    });
-    const token = jwt.sign({ ...fresh, passwordVersion }, getJwtSecret(), { expiresIn: "30d" });
     const res = NextResponse.json({ ok: true });
-    res.cookies.set("next-auth.session-token", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 30 * 24 * 60 * 60,
+    await changePassword(user.id, newPassword, {
+      req, response: res, sessionId: auth.sessionId, verifiedHash: user.password,
     });
     return res;
   } catch (e) {
-    console.error("[user/password] error:", e);
+    if (e instanceof SessionUnavailable) return NextResponse.json({ error: "Войдите заново" }, { status: 401 });
+    console.error("[user/password] failed");
     return NextResponse.json({ error: "Не удалось изменить пароль. Попробуйте позже." }, { status: 500 });
   }
 }

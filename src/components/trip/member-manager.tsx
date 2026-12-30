@@ -142,7 +142,7 @@ function MemberList({ tripId, members, refetch, detailed }: Parameters<typeof Me
                 {manageable && expanded === m.id && (
                   <fieldset disabled={memberAction.isPending} className="mt-2 grid gap-1 rounded-xl bg-muted/50 p-1 text-left text-sm disabled:opacity-60">
                     <p className="px-2 pt-2 text-xs leading-relaxed text-muted-foreground">
-                      {m.role === "viewer" ? "Зритель читает чат и смотрит поездку. Участник может писать, добавлять места и расходы." : "Если дать только чтение, участник сможет смотреть поездку, но не сможет менять её и писать в чат."}
+                      {m.role === "viewer" ? "Зритель читает чат и смотрит поездку. Участник может писать, добавлять места и расходы." : "Зритель не сможет изменять поездку и писать в чат. Если код был доступен участникам, он сменится для всех."}
                     </p>
                     <button
                       type="button"
@@ -241,7 +241,7 @@ function MemberList({ tripId, members, refetch, detailed }: Parameters<typeof Me
               <AlertDialogHeader>
                 <AlertDialogTitle>Исключить {pending.name}?</AlertDialogTitle>
                 <AlertDialogDescription>
-                  Участник потеряет доступ к поездке и получит уведомление. Его траты останутся в истории бюджета.
+                  Участник потеряет доступ и получит уведомление. Его траты останутся в бюджете. Код сменится для всех, старые приглашения перестанут работать.
                 </AlertDialogDescription>
                 <DebtWarning debts={pendingDebts.data} subject={`У ${pending.name}`} />
               </AlertDialogHeader>

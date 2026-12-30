@@ -1,0 +1,3 @@
+ALTER TABLE "Trip"
+  ADD COLUMN "sharePhotoGps" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN "shareLodging" BOOLEAN NOT NULL DEFAULT false;

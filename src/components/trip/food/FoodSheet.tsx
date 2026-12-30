@@ -191,10 +191,9 @@ export function FoodSheet({ canEdit, food, open, onOpenChange, dayCities, partic
       emoji: food.emoji ?? undefined,
       tried: food.tried,
       rating: food.rating,
-      imageUrl: food.imageUrl ?? undefined,
     };
     try {
-      await del.mutateAsync(food.id);
+      const { restoreImage } = await del.mutateAsync(food.id);
       onOpenChange(false);
       // duration 8с — читаем описание и успеваем нажать «Вернуть»
       toast("Блюдо удалено", {
@@ -203,14 +202,13 @@ export function FoodSheet({ canEdit, food, open, onOpenChange, dayCities, partic
         action: {
           label: "Вернуть",
           onClick: () => {
-            addFood.mutate(snapshot, {
+            addFood.mutate({ ...snapshot, restoreImage }, {
               onSuccess: (restored) => {
                 toast.success(`${snapshot.name} вернулось в меню`);
                 if (typeof restored?.id === "string") {
                   const patch: FoodEditPayload & { id: string } = { id: restored.id };
                   if (snapshot.tried) patch.tried = true;
                   if (snapshot.rating != null) patch.rating = snapshot.rating;
-                  if (snapshot.imageUrl) patch.imageUrl = snapshot.imageUrl;
                   // Голоса других участников восстановить нельзя (сервер принимает только
                   // свой голос) — возвращаем как минимум мой
                   if (wantedBy.includes(currentUserId) && currentUserId) patch.want = true;

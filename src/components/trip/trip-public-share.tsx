@@ -81,7 +81,7 @@ export function PublicShareSettings({ tripId, canManage = true, tripTitle }: { t
         )}
       </div>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        По ссылке без входа видны маршрут, карта и фото с подписями. Чат, бюджет, дневник и скрытые фото остаются в поездке.
+        Любой, у кого есть ссылка, увидит маршрут, даты, карту и открытые фото. Проверьте адреса и личные данные в описаниях, подписях и на самих снимках. Чат, бюджет и дневник останутся в поездке.
       </p>
       {active && (
         <>
@@ -120,12 +120,27 @@ export function PublicShareSettings({ tripId, canManage = true, tripTitle }: { t
           ) : (
             <div className="space-y-1">
               <button type="button" className="min-h-11 w-full rounded-xl bg-primary px-3 text-sm font-medium text-primary-foreground"
-                onClick={() => change({ enabled: true }, "Страница открыта по ссылке")}>
-                {state.token ? "Открыть прежнюю ссылку" : "Включить публичную страницу"}
+                onClick={() => change({ enabled: true, expiresInDays: 7 }, "Ссылка действует 7 дней")}>
+                Включить публичную страницу
               </button>
-              <p className="text-xs leading-relaxed text-muted-foreground">{state.token ? "Все, у кого остался этот адрес, снова смогут открыть страницу." : "Ссылка действует бессрочно. После включения можно задать срок."}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">Новая ссылка действует 7 дней. Срок можно изменить. После закрытия старый адрес больше не откроется.</p>
             </div>
           )}
+          {([
+            ["lodging", "Места проживания", "Места из категории «Отель» и точки, связанные с жильём. Данные бронирования не передаются."],
+            ["photoGps", "Координаты съёмки", "Гости увидят точное место съёмки, если оно сохранено. Так можно раскрыть адрес жилья."],
+          ] as const).map(([field, title, hint]) => (
+            <button type="button" key={field} role="switch" aria-label={title} aria-checked={state[field]}
+              onClick={() => change({ [field]: !state[field] }, state[field] ? "Скрыто от гостей" : "Разрешено для гостевой ссылки")}
+              className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl bg-muted/60 p-3 text-left">
+              <span className="text-sm font-medium">{title}
+                <span className="mt-0.5 block text-xs font-normal text-muted-foreground">{hint}</span>
+              </span>
+              <span className={cn("flex h-6 w-11 shrink-0 items-center rounded-full p-1 transition-colors", state[field] ? "bg-primary" : "bg-muted-foreground/50")}>
+                <span className={cn("size-4 rounded-full bg-white transition-transform", state[field] && "translate-x-5")} />
+              </span>
+            </button>
+          ))}
           <button type="button" role="switch" aria-checked={state.allowDownload} onClick={() => change({ allowDownload: !state.allowDownload }, state.allowDownload ? "Кнопки скачивания скрыты" : "Скачивание включено")}
             className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl bg-muted/60 p-3 text-left">
             <span className="text-sm font-medium">Скачивание фото и ZIP

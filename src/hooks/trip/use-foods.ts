@@ -35,7 +35,7 @@ export function parseWantedBy(food: Pick<FoodItem, "wantedBy">): string[] {
 export interface FoodEditPayload {
   tried?: boolean;
   rating?: number | null;
-  imageUrl?: string | null;
+  imageUrl?: null;
   name?: string;
   nameCn?: string | null;
   description?: string | null;
@@ -93,7 +93,7 @@ export function useAddFood() {
   const tripId = useCurrentTripId();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (data: { name: string; nameCn?: string; description?: string; city: string; place?: string; price?: string; emoji?: string }) => {
+    mutationFn: async (data: { name: string; nameCn?: string; description?: string; city: string; place?: string; price?: string; emoji?: string; restoreImage?: string }) => {
       const r = await fetch("/api/foods", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

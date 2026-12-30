@@ -1,3 +1,4 @@
+import { guestPhotoLocation, guestPrivacyKey } from "@/lib/public-share";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { rateLimitMiddleware } from "@/lib/rate-limit";
@@ -55,7 +56,8 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ token: stri
       lat: true,
       lng: true,
       takenAt: true,
-      place: { select: { name: true } },
+      place: { select: { name: true, category: true, lodgingId: true } },
+      trip: { select: { sharePhotoGps: true, shareLodging: true } },
       day: { select: { dayNumber: true } },
     },
   });
@@ -70,10 +72,8 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ token: stri
         height: p.height,
         caption: p.caption,
         isFavorite: p.isFavorite,
-        lat: p.lat,
-        lng: p.lng,
+        ...guestPhotoLocation(p.trip, p),
         takenAt: p.takenAt.toISOString(),
-        placeName: p.place?.name ?? null,
         dayNumber: p.day?.dayNumber ?? null,
       })),
       nextCursor:
@@ -92,10 +92,11 @@ export async function HEAD(req: NextRequest, ctx: { params: Promise<{ token: str
   const { token } = await ctx.params;
   const trip = await db.trip.findFirst({
     where: activeShareWhere(token),
-    select: { shareAllowDownload: true, shareExpiresAt: true, _count: { select: { photos: { where: PUBLIC_PHOTO_WHERE } } } },
+    select: { sharePhotoGps: true, shareLodging: true, shareAllowDownload: true, shareExpiresAt: true, _count: { select: { photos: { where: PUBLIC_PHOTO_WHERE } } } },
   });
   const headers = new Headers({ "Cache-Control": "private, no-store" });
   if (trip) {
+    headers.set("X-Share-Privacy", String(guestPrivacyKey(trip)));
     headers.set("X-Photos-Count", String(trip._count.photos));
     headers.set("X-Photos-Download", String(trip.shareAllowDownload));
     headers.set("X-Share-Expires", trip.shareExpiresAt?.toISOString() ?? "");

@@ -1,9 +1,11 @@
+import { uploadKind } from "@/lib/upload-access";
+import { limitedForm } from "@/lib/limited-body";
 import { NextRequest, NextResponse } from "next/server";
 import { createHash } from "node:crypto";
 import { db } from "@/lib/db";
 import { publish } from "@/lib/ws-bus";
 import { requireTripMember, requireUser, requireTripEditor } from "@/lib/api-auth";
-import { put as storagePut, remove as storageRemove, StorageError } from "@/lib/storage";
+import { MAX_BYTES, put as storagePut, remove as storageRemove, StorageError } from "@/lib/storage";
 import { limit } from "@/lib/rate-limit";
 import { withKeyLock } from "@/lib/key-lock";
 import { diskLevel, readDiskSpaceCached } from "@/lib/disk-space";
@@ -68,8 +70,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Войдите под аккаунтом, в котором выбрали фото." }, { status: 401 });
   }
 
-  const formData = await req.formData().catch(() => null);
-  if (!formData) return NextResponse.json({ error: "Не удалось прочитать файл" }, { status: 400 });
+  const { formData, error } = await limitedForm(req, MAX_BYTES.photo);
+  if (error) return error;
   const field = (key: string) => {
     const value = formData.get(key);
     return typeof value === "string" ? value : "";
@@ -288,9 +290,10 @@ export async function DELETE(req: NextRequest) {
   // Файлы — не транзакционны с БД: чистим после успешного delete,
   // отсутствующий файл не ошибка
   for (const rel of [photo.url, photo.thumbUrl]) {
-    if (!rel) continue;
+    if (!rel || uploadKind(rel) !== "photo") continue;
     try {
-      await storageRemove(rel);
+      const linked = await db.photo.findFirst({ where: { OR: [{ url: rel }, { thumbUrl: rel }] }, select: { id: true } });
+      if (!linked) await storageRemove(rel);
     } catch {
       // мусор в url — не повод ломать удаление записи
     }

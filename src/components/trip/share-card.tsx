@@ -4,7 +4,6 @@ import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { MobileBottomSheet } from "./mobile-bottom-sheet";
 import { Share2, Download, Loader2, Image as ImageIcon, Copy, Check, Play, Pause, Film } from "lucide-react";
 import { useTrip, useCurrentTripId } from "@/hooks/use-trip";
-import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useTripStore } from "@/lib/trip-store";
@@ -58,12 +57,7 @@ export function ShareCard({
     setPlaying(!reducedMotion);
   };
 
-  // При запрете «приглашает только владелец» сервер не отдаёт не-владельцу код —
-  // здесь лишь прячем кнопку ссылки, чтобы не дразнить ошибкой
-  const { data: session } = useAuth();
-  const myId = session?.user?.id;
-  const isOwner = !!myId && (trip?.participants ?? []).some((m) => m.id === myId && m.role === "owner");
-  const canShareInvite = isOwner || trip?.settings.allowMemberInvites !== false;
+  const canShareInvite = !!trip?.settings.inviteCode;
 
   // Собираем данные поездки для отрисовки
   const data: CardData | null = useMemo(() => {

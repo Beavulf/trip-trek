@@ -11,6 +11,18 @@ afterEach(() => {
 });
 
 describe("регистрация и последующий вход", () => {
+  it("после пароля переходит ко второму шагу и не пересылает код в регистрацию", async () => {
+    const post = vi.fn()
+      .mockResolvedValueOnce(Response.json({ requiresTotp: true, error: "Нужен код" }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({}));
+    vi.stubGlobal("fetch", post);
+    const login = { ...form, mode: "login" as const };
+    expect((await submitAuth(login))?.requiresTotp).toBe(true);
+    expect(await submitAuth({ ...login, totpCode: "mock" })).toBeNull();
+    expect(JSON.parse(post.mock.calls[0][1].body).totpCode).toBeUndefined();
+    expect(JSON.parse(post.mock.calls[1][1].body).totpCode).toBe("mock");
+  });
+
   it("при ошибке кода возвращает пользователя к полю регистрации", async () => {
     const post = vi.fn().mockResolvedValue(Response.json({ error: "Введите инвайт-код" }, { status: 400 }));
     vi.stubGlobal("fetch", post);

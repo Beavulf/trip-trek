@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
+import { uploadKind } from "@/lib/upload-access";
 import { uploadPath } from "@/lib/storage";
 import { activeShareWhere, PUBLIC_PHOTO_WHERE } from "@/lib/public-share";
 
@@ -18,6 +19,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ token: stri
   });
   if (!photo) return missing();
   const url = req.nextUrl.searchParams.get("thumb") === "1" ? photo.thumbUrl || photo.url : photo.url;
+  if (uploadKind(url) !== "photo") return missing();
   const ext = /^\/uploads\/[\w.-]+\.(jpe?g|png|webp|gif)$/i.exec(url)?.[1]?.toLowerCase();
   if (!ext) return missing();
   try {

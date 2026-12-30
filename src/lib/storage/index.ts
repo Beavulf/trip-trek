@@ -12,7 +12,7 @@ import { UPLOADS_ROOT } from "./root";
 //  - ОРИГИНАЛ НИКОГДА не сохраняется как есть — повторное кодирование
 //    выпиливает EXIF (включая GPS-координаты) и любое внедрённое содержимое;
 //  - имя файла — crypto.randomUUID(), предсказать/подобрать нельзя;
-//  - URL immutable (кэшируются год в static-uploads.ts).
+//  - постоянный URL не служит разрешением на чтение (server/static-uploads.ts).
 
 export type StorageKind = "photo" | "avatar" | "food" | "feedback";
 
@@ -22,7 +22,7 @@ export interface PutInput {
 }
 
 export interface PutResult {
-  /** Публичный URL файла */
+  /** Адрес файла с проверкой доступа */
   url: string;
   /** Миниатюра (только kind=photo) */
   thumbUrl?: string;
@@ -43,7 +43,7 @@ export class StorageError extends Error {
   }
 }
 
-const MAX_BYTES: Record<StorageKind, number> = {
+export const MAX_BYTES: Record<StorageKind, number> = {
   photo: 20 * 1024 * 1024,
   avatar: 5 * 1024 * 1024,
   food: 10 * 1024 * 1024,

@@ -10,6 +10,7 @@ import { forgetOfflineTrip } from "@/lib/offline-copy";
 import { getTripId, setTripId } from "./trip/trip-id";
 import { isUploadBusy } from "@/lib/upload-queue/busy";
 import { tripResume } from "@/lib/trip-resume";
+import { watchSessionSocket } from "@/lib/session-socket";
 
 let socket: Socket | null = null;
 
@@ -52,6 +53,7 @@ export function useWebSocket(tripId: string) {
     let reconnect = false;
     let retryJoin: ReturnType<typeof setTimeout> | null = null;
     const activeSocket = socket;
+    const stopWatchingSession = watchSessionSocket(activeSocket, qc);
     const resume = tripResume({
       connected: () => activeSocket.connected,
       available: () => navigator.onLine && document.visibilityState === "visible",
@@ -341,6 +343,7 @@ export function useWebSocket(tripId: string) {
     window.addEventListener("pageshow", onPageShow);
 
     return () => {
+      stopWatchingSession();
       resume.reset();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("online", resume.online);

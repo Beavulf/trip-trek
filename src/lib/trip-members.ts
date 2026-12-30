@@ -1,5 +1,12 @@
+import { randomBytes } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+
+export function canInviteToTrip(role: string, allowed: boolean) {
+  return role === "owner" || (role === "member" && allowed);
+}
+
+export const newTripCode = () => randomBytes(12).toString("hex");
 
 /** У клиента бывает и id членства, и id пользователя. В обоих случаях проверяем одну и ту же запись. */
 export async function resolveMember(id: string, tripId: string | null) {

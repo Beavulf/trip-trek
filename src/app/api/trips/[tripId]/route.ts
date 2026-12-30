@@ -1,3 +1,4 @@
+import { canInviteToTrip } from "@/lib/trip-members";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { publish } from "@/lib/ws-bus";
@@ -14,6 +15,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ trip
   if (response) return response;
   const trip = await db.trip.findUnique({
     where: { id: tripId },
+    omit: { shareToken: true },
     include: {
       members: { include: { user: { select: SAFE_USER_FIELDS } } },
       _count: { select: { places: true, photos: true, expenses: true, journals: true, days: true } },
@@ -22,7 +24,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ trip
   if (!trip) return NextResponse.json({ error: "Trip not found" }, { status: 404 });
   // Политика приглашений как в GET /api/trip: пока allowMemberInvites=false,
   // код видит только владелец (иначе «отзыв ссылки» обходился чтением этого роута)
-  if (!(membership!.role === "owner" || trip.allowMemberInvites)) {
+  if (!canInviteToTrip(membership.role, trip.allowMemberInvites)) {
     delete (trip as { inviteCode?: string }).inviteCode;
   }
   return NextResponse.json(trip);

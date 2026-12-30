@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { db } from "@/lib/db";
 import { PUBLIC_PHOTO_ORDER, encodePhotoCursor } from "@/lib/public-photos";
-import { PUBLIC_PHOTO_WHERE, isShareExpired, publicPhotoUrls } from "@/lib/public-share";
+import { publicPlaceAllowed, guestPhotoLocation, guestPrivacyKey, PUBLIC_PHOTO_WHERE, isShareExpired, publicPhotoUrls } from "@/lib/public-share";
 import { ExpiredLink } from "@/components/public/expired-link";
 import { PublicTripView, type PublicTrip } from "@/components/public/public-trip-view";
 
@@ -37,6 +37,8 @@ const findSharedTrip = cache(async (token: string) =>
       endDate: true,
       totalDays: true,
       shareAllowDownload: true,
+      sharePhotoGps: true,
+      shareLodging: true,
       shareHearts: true,
       // Скрытые владельцем кадры не считаются: счётчики страницы не должны их выдавать
       _count: { select: { photos: { where: PUBLIC_PHOTO_WHERE } } },
@@ -50,7 +52,7 @@ const findSharedTrip = cache(async (token: string) =>
           summary: true,
           places: {
             orderBy: { order: "asc" },
-            select: { name: true, category: true, lat: true, lng: true, status: true },
+            select: { name: true, category: true, lodgingId: true, lat: true, lng: true, status: true },
           },
         },
       },
@@ -69,7 +71,7 @@ const findSharedTrip = cache(async (token: string) =>
           lat: true,
           lng: true,
           takenAt: true,
-          place: { select: { name: true } },
+          place: { select: { name: true, category: true, lodgingId: true } },
           day: { select: { dayNumber: true } },
         },
       },
@@ -125,6 +127,7 @@ export default async function PublicTripPage({ params }: { params: Promise<{ tok
     endDate: trip.endDate?.toISOString() ?? null,
     totalDays: trip.totalDays,
     allowDownload: trip.shareAllowDownload,
+    privacyKey: guestPrivacyKey(trip),
     expiresAt: trip.shareExpiresAt?.toISOString() ?? null,
     hearts: trip.shareHearts,
     photosTotal: trip._count.photos,
@@ -140,7 +143,7 @@ export default async function PublicTripPage({ params }: { params: Promise<{ tok
       city: d.city,
       title: d.title,
       summary: d.summary,
-      places: d.places.map((p) => ({
+      places: d.places.filter(p => publicPlaceAllowed(trip, p)).map((p) => ({
         name: p.name,
         category: p.category,
         lat: p.lat,
@@ -155,10 +158,8 @@ export default async function PublicTripPage({ params }: { params: Promise<{ tok
       height: p.height,
       caption: p.caption,
       isFavorite: p.isFavorite,
-      lat: p.lat,
-      lng: p.lng,
+      ...guestPhotoLocation(trip, p),
       takenAt: p.takenAt.toISOString(),
-      placeName: p.place?.name ?? null,
       dayNumber: p.day?.dayNumber ?? null,
     })),
   };

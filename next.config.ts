@@ -7,6 +7,8 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/api/export/pdf": ["./src/lib/pdf/fonts/**"],
   },
+  // Изображения уже оптимизированы хранилищем. Не создаём вторую, публичную копию через /_next/image.
+  images: { unoptimized: true },
   reactStrictMode: false,
   // Не палим стек (X-Powered-By: Next.js)
   poweredByHeader: false,

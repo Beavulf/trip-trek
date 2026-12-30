@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import jwt from "jsonwebtoken";
-import { getJwtSecret, sessionIsCurrent, type SessionStamp } from "@/lib/api-auth";
+import { getUserFromRequest } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { isPremiumUser } from "@/lib/premium";
 import { sanitizeState } from "@/lib/onboarding-state";
@@ -10,35 +9,15 @@ import { sanitizeState } from "@/lib/onboarding-state";
 // применяться (и сниматься) без пере-логина. Удалённый из БД пользователь
 // получает user:null — то есть автоматический разлогин.
 export async function GET(req: NextRequest) {
-  const token = req.cookies.get("next-auth.session-token")?.value;
-
-  if (!token) {
-    return NextResponse.json({ user: null });
-  }
-
-  let decoded: SessionStamp & { id: string };
   try {
-    const secret = getJwtSecret();
-    // algorithms задан жёстко — как в api-auth (только тот формат, каким выдаём)
-    decoded = jwt.verify(token, secret, { algorithms: ["HS256"] }) as SessionStamp & { id: string };
-  } catch {
-    // Invalid token
-    return NextResponse.json({ user: null });
-  }
-
-  if (!decoded?.id) return NextResponse.json({ user: null });
-
-  try {
+    const decoded = await getUserFromRequest(req);
+    if (!decoded) return NextResponse.json({ user: null });
     const row = await db.user.findUnique({
       where: { id: decoded.id },
-      select: { id: true, name: true, email: true, emoji: true, color: true, avatarUrl: true, plan: true, planExpiry: true, role: true, passwordChangedAt: true, onboardingCompletedAt: true, onboardingState: true, createdAt: true },
+      select: { id: true, name: true, email: true, emoji: true, color: true, avatarUrl: true, plan: true, planExpiry: true, role: true, onboardingCompletedAt: true, onboardingState: true, createdAt: true },
     });
 
     if (!row) return NextResponse.json({ user: null });
-
-    if (!sessionIsCurrent(decoded, row.passwordChangedAt)) {
-      return NextResponse.json({ user: null });
-    }
 
     return NextResponse.json({
       user: {

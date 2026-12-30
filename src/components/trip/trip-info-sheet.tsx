@@ -116,9 +116,7 @@ export function TripInfoSheet({
   const end = range?.lastKey ?? null;
   const fmt = (d: string | null) => (d ? formatTripDate(d, { day: "2-digit", month: "2-digit", year: "numeric" }) : "—");
 
-  // Приглашать можно, пока владелец не выключил это для участников
-  // (undefined — старый кэш/ответ без поля: считаем, что разрешено)
-  const canInvite = isOwner || s?.allowMemberInvites !== false;
+  const canInvite = !!s?.inviteCode;
 
   const copyInvite = async () => {
     if (!s?.inviteCode) return;
@@ -335,7 +333,7 @@ export function TripInfoSheet({
                 <div className="rounded-2xl border border-border p-3 flex items-center gap-2.5 text-muted-foreground">
                   <Lock className="size-4 shrink-0" />
                   <p className="text-xs leading-snug">
-                    Приглашать новых участников может только владелец поездки.
+                    Попросите владельца поездки отправить приглашение.
                   </p>
                 </div>
               )}
@@ -399,12 +397,13 @@ function InvitePolicySwitch({
   current: boolean;
   refetch: () => Promise<unknown>;
 }) {
+  const [confirmRotate, setConfirmRotate] = useState(false);
   const patch = useMutation({
-    mutationFn: async (allowMemberInvites: boolean) => {
+    mutationFn: async (allowMemberInvites: boolean | "rotate") => {
       const r = await fetch(`/api/trip?tripId=${tripId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ allowMemberInvites }),
+        body: JSON.stringify(allowMemberInvites === "rotate" ? { rotateInvite: true } : { allowMemberInvites }),
       });
       const json = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(json.error || "Не удалось сохранить");
@@ -412,13 +411,15 @@ function InvitePolicySwitch({
     },
     onSuccess: async (_d, allow) => {
       await refetch();
-      toast.success(allow ? "Приглашать могут все участники" : "Приглашает только владелец");
+      setConfirmRotate(false);
+      toast.success(allow === "rotate" ? "Код приглашения обновлён" :
+        allow ? "Участники могут приглашать друзей" : "Прежний код отключён. Приглашать можете только вы");
     },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const options = [
-    { value: true, label: "Все участники", icon: Users },
+    { value: true, label: "Участники", icon: Users },
     { value: false, label: "Только владелец", icon: Lock },
   ] as const;
 
@@ -446,11 +447,25 @@ function InvitePolicySwitch({
           );
         })}
       </div>
-      <p className="text-[10px] text-muted-foreground mt-1 leading-snug">
+      <p className="text-xs text-muted-foreground mt-2 leading-snug">
         {current
-          ? "Код приглашения виден всем участникам"
-          : "Код приглашения виден только вам — участники позвать друзей не смогут"}
+          ? "Зрители не видят код. При выборе «Только владелец» старые приглашения перестанут работать."
+          : "Код виден только вам. Если его узнал посторонний, смените код."}
       </p>
+      {confirmRotate ? (
+        <div className="mt-2 text-xs">
+          <p>Все старые приглашения перестанут работать. Тем, кто ещё не вступил, понадобится новая ссылка.</p>
+          <div className="flex gap-2">
+            <button type="button" className="min-h-11 px-2 font-semibold text-primary" disabled={patch.isPending}
+              onClick={() => patch.mutate("rotate")}>Сменить код</button>
+            <button type="button" className="min-h-11 px-2" disabled={patch.isPending}
+              onClick={() => setConfirmRotate(false)}>Отмена</button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" className="min-h-11 text-xs font-medium text-primary" disabled={patch.isPending}
+          onClick={() => setConfirmRotate(true)}>Сменить код приглашения</button>
+      )}
     </div>
   );
 }

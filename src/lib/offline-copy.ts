@@ -66,6 +66,70 @@ export function ticketGrant(user: string, trip: string): string | null {
   return typeof token === "string" && token ? token : null;
 }
 
+// Ручная очистка в профиле принципиально отличается от отзыва доступа.
+// Только перечисленные копии, без очередей фото и трат, черновиков и настроек.
+// Содержимое снимков остаётся в замыкании на время подтверждения.
+export function reviewTripCopies(user: string, trip: string) {
+  const s = storage();
+  const current = () => !!user && !!trip && readOfflineUser<{ id: string }>()?.id === user;
+  if (!s || !current()) throw new Error("Проверьте аккаунт и доступ к хранилищу.");
+  const grant = ticketGrant(user, trip);
+  const version = s.getItem(ticketChangeKey(user, trip));
+  const items = () => {
+    const records: { key: string; label: string; value: string }[] = [];
+    const add = (key: string, label: string, checkOwner = false) => {
+      const value = s.getItem(key);
+      if (value === null) return;
+      if (checkOwner) {
+        try {
+          const pack = JSON.parse(value);
+          if (pack?.userId !== user || pack?.tripId !== trip) return;
+        } catch { return; }
+      }
+      records.push({ key, label, value });
+    };
+    add(travelPackKey(trip), "План «В дорогу»", true);
+    if (s.getItem(PREFIX + "mobile_owner") === user) {
+      add(PREFIX + "mobile_pack_" + trip, "План приложения", true);
+    }
+    add(copyKey("info", trip), "Справка");
+    add(copyKey("checklist", trip), "Чек-лист");
+    add(seenStopsKey(trip), "Сравнение маршрута");
+    return records;
+  };
+  const reviewed = items();
+  return {
+    labels: reviewed.map(item => item.label),
+    grant,
+    version,
+    async clear(purgeTickets?: () => Promise<void>) {
+      const fresh = current() ? items() : [];
+      if (!current() || fresh.length !== reviewed.length ||
+          reviewed.some(({key, value}, i) => fresh[i].key !== key || fresh[i].value !== value) ||
+          grant !== ticketGrant(user, trip) || (purgeTickets &&
+            (!grant || version !== s.getItem(ticketChangeKey(user, trip))))) {
+        throw new Error("Данные изменились. Проверьте список копий ещё раз.");
+      }
+      generation++;
+      try {
+        if (purgeTickets) {
+          // Новый допуск оставляет возможность сохранить следующий билет.
+          // Запоздалое добавление из другой вкладки не вернёт старые файлы.
+          const token = crypto.getRandomValues(new Uint32Array(4)).join("-");
+          s.setItem(ticketKey(user, trip), JSON.stringify(token));
+          s.removeItem(ticketChangeKey(user, trip));
+        }
+        for (const { key } of reviewed) s.removeItem(key);
+      } finally {
+        notifyOfflineChange();
+      }
+      // Профиль уже загрузил код для списка билетов. Повторный import()
+      // после отключения сети может запросить недоступный чанк.
+      if (purgeTickets) await purgeTickets();
+    },
+  };
+}
+
 function cleanTickets() {
   return import("./local-tickets").then(m => m.purgeClosedTickets()).catch(() => {
     // Удаление повторится при следующем открытии БД. Допуски уже отозваны.
@@ -180,20 +244,23 @@ export async function clearOfflineData() {
  * поездка удалена) показывать поверх устаревшей копии нельзя.
  */
 export async function fetchWithOfflineCopy<T>(kind: OfflineKind, tripId: string, load: () => Promise<Response>, parse: (r: Response) => Promise<T>): Promise<T> {
+  const started = generation;
+  const user = readOfflineUser<{ id: string }>()?.id;
+  const sameUser = () => readOfflineUser<{ id: string }>()?.id === user;
   let response: Response;
   try {
     response = await load();
   } catch (e) {
-    const copy = readOfflineCopy<T>(kind, tripId);
+    const copy = sameUser() ? readOfflineCopy<T>(kind, tripId) : null;
     if (copy !== null) return copy;
     throw e;
   }
   if ([401, 403, 404].includes(response.status)) {
-    forgetOfflineTrip(tripId);
+    if (sameUser()) forgetOfflineTrip(tripId);
     throw Object.assign(new Error(`Нет доступа к поездке (${response.status})`), { status: response.status });
   }
   if (!response.ok) throw new Error("Не удалось обновить данные поездки");
   const data = await parse(response);
-  saveOfflineCopy(kind, tripId, data);
+  if (started === generation && sameUser()) saveOfflineCopy(kind, tripId, data);
   return data;
 }

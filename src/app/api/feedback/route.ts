@@ -1,8 +1,9 @@
+import { limitedForm } from "@/lib/limited-body";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/api-auth";
-import { put as storagePut, StorageError } from "@/lib/storage";
+import { MAX_BYTES, put as storagePut, StorageError } from "@/lib/storage";
 import { userRateLimit } from "@/lib/rate-limit";
 import { cleanContextField, MAX_MESSAGE, parseFeedbackType, parseMessageText } from "@/lib/feedback";
 import { notifyAdminsOfFeedback } from "@/lib/feedback-server";
@@ -19,7 +20,8 @@ export async function POST(req: NextRequest) {
     const limited = userRateLimit(req, user!.id, "feedback", 5, 60 * 60_000);
     if (limited) return limited;
 
-    const formData = await req.formData();
+    const { formData, error } = await limitedForm(req, MAX_BYTES.feedback);
+    if (error) return error;
     const text = parseMessageText(formData.get("message"), MAX_MESSAGE);
     if (!text.ok) return NextResponse.json({ error: text.error }, { status: 400 });
     const type = parseFeedbackType(formData.get("type"));

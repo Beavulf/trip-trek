@@ -4,7 +4,31 @@ import { NOTIFICATION_MAP } from "../../server/notification-map";
 // Realtime-шина (server-only). Next API и custom-server живут в одном
 // bun-процессе, поэтому HTTP-мост /emit не нужен: io кладётся в globalThis
 // (устойчиво к HMR и дублированию модулей между bun и webpack-рантаймом).
-const holder = globalThis as unknown as { __tripIo?: IOServer };
+const holder = globalThis as unknown as { __tripIo?: IOServer; __tripPendingSessions?: Set<Set<string>> };
+
+// На время handshake сокета ещё нет в io. Запоминаем только пересёкшиеся
+// с проверкой отзывы, до регистрации в io или отмены подключения.
+export function beginSessionCheck() {
+  const pending = holder.__tripPendingSessions ??= new Set();
+  const revoked = new Set<string>();
+  pending.add(revoked);
+  return () => {
+    pending.delete(revoked);
+    return revoked;
+  };
+}
+
+export function disconnectDeviceSockets(ids: string[]) {
+  holder.__tripPendingSessions?.forEach(check => {
+    for (const id of ids) check.add(id);
+  });
+  const io = holder.__tripIo;
+  if (!io) return;
+  const revoked = new Set(ids);
+  for (const socket of io.sockets.sockets.values()) {
+    if (revoked.has(socket.data.sessionId)) socket.disconnect(true);
+  }
+}
 
 export function setIo(io: IOServer): void {
   holder.__tripIo = io;

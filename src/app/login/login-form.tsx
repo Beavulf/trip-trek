@@ -56,6 +56,9 @@ export function LoginForm({ registrationEnabled, inviteRequired, contactTelegram
   const [mode, setMode] = useState(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [challenge, setChallenge] = useState(false);
+  const [recovery, setRecovery] = useState(false);
+  const [totpCode, setTotpCode] = useState("");
   const [name, setName] = useState("");
   const [invite, setInvite] = useState(inviteCode);
   const [emoji, setEmoji] = useState<string | null>(null);
@@ -77,7 +80,8 @@ export function LoginForm({ registrationEnabled, inviteRequired, contactTelegram
   // Если администратор потребовал код уже после открытия страницы, поле появится после рендера.
   useEffect(() => {
     if (error?.field) document.getElementById(`auth-${error.field}`)?.focus();
-  }, [error]);
+    else if (challenge) document.getElementById("auth-totp")?.focus();
+  }, [error, challenge, recovery]);
 
   const edit = (field: AuthIssue["field"], set: (v: string) => void) => (v: string) => {
     set(v);
@@ -92,9 +96,12 @@ export function LoginForm({ registrationEnabled, inviteRequired, contactTelegram
   });
 
   const switchMode = (next: AuthFormInput["mode"]) => {
+    setChallenge(false);
+    setTotpCode("");
+    setRecovery(false);
+    setError(null);
     if (mode === next) return;
     setMode(next);
-    setError(null);
   };
 
   const submit = async (e: FormEvent) => {
@@ -106,11 +113,15 @@ export function LoginForm({ registrationEnabled, inviteRequired, contactTelegram
     if (problem) return;
 
     setLoading(true);
-    const failure = await submitAuth(input);
+    const failure = await submitAuth({ ...input, totpCode: challenge ? totpCode.trim() : undefined });
     if (failure) {
       if (failure.issue.field === "invite") setServerWantsInvite(true);
       setMode(failure.mode);
-      setError(failure.issue);
+      if (failure.requiresTotp) {
+        setChallenge(true);
+        setTotpCode("");
+      }
+      setError(failure.requiresTotp && !challenge ? null : failure.issue);
       setLoading(false);
       return;
     }
@@ -202,6 +213,7 @@ export function LoginForm({ registrationEnabled, inviteRequired, contactTelegram
               )}
             </Disclosure>
 
+            <Disclosure open={!challenge}>
             <div className="mb-4">
               <label htmlFor="auth-email" className={labelCls}>Email</label>
               <input
@@ -235,6 +247,29 @@ export function LoginForm({ registrationEnabled, inviteRequired, contactTelegram
               )}
             </div>
 
+            </Disclosure>
+            {challenge && (
+              <div className="mb-4">
+                <h2 className="font-semibold">Подтвердите вход</h2>
+                <p className="mt-1 mb-3 break-words text-sm text-muted-foreground">{email}</p>
+                <label htmlFor="auth-totp" className={labelCls}>
+                  {recovery ? "Резервный код" : "Шесть цифр из приложения-аутентификатора"}
+                </label>
+                <input id="auth-totp" value={totpCode} className={inputCls}
+                  type={recovery ? "password" : "text"} inputMode={recovery ? "text" : "numeric"}
+                  autoComplete="one-time-code" maxLength={40} autoCapitalize="none" spellCheck={false}
+                  onChange={e => { setTotpCode(e.target.value); setError(null); }} />
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {recovery ? "Каждый резервный код можно использовать один раз." : "Если только что использовали код, дождитесь следующего."}
+                </p>
+                <div className="flex flex-wrap justify-between gap-x-3 text-sm">
+                  <button type="button" className="min-h-11 text-primary" onClick={() => {
+                    setRecovery(!recovery); setTotpCode(""); setError(null);
+                  }}>{recovery ? "Код из приложения" : "Ввести резервный код"}</button>
+                  <button type="button" className="min-h-11" onClick={() => switchMode("login")}>Изменить логин</button>
+                </div>
+              </div>
+            )}
             {registering && (
               <div className="mb-4">
                 <button
@@ -280,7 +315,7 @@ export function LoginForm({ registrationEnabled, inviteRequired, contactTelegram
               </div>
             )}
 
-            <button type="submit" disabled={!ready || loading} className="disabled:cursor-wait disabled:opacity-70 flex w-full min-h-12 items-center justify-center gap-2 rounded-xl bg-primary px-3 py-3 font-semibold text-primary-foreground hover:bg-primary/90 motion-safe:transition-colors">
+            <button type="submit" disabled={!ready || loading || (challenge && !totpCode.trim())} className="disabled:cursor-wait disabled:opacity-70 flex w-full min-h-12 items-center justify-center gap-2 rounded-xl bg-primary px-3 py-3 font-semibold text-primary-foreground hover:bg-primary/90 motion-safe:transition-colors">
               {loading ? <Loader2 className="size-4 motion-safe:animate-spin" /> : registering ? <UserPlus className="size-4" /> : <LogIn className="size-4" />}
               {loading ? (registering ? "Создаём аккаунт…" : "Входим…") : registering ? "Создать аккаунт" : "Войти"}
             </button>

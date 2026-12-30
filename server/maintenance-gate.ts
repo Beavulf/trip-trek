@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "http";
-import jwt from "jsonwebtoken";
-import { getJwtSecret } from "../src/lib/api-auth";
+import { getUserFromIncomingMessage } from "../src/lib/api-auth";
 import { isMaintenanceExempt, maintenanceHtml } from "../src/lib/maintenance";
 import { getMaintenanceState, type MaintenanceState } from "../src/lib/maintenance-state";
 
@@ -11,14 +10,10 @@ import { getMaintenanceState, type MaintenanceState } from "../src/lib/maintenan
 
 const RETRY_AFTER_SECONDS = 30;
 
-function isAdminRequest(req: IncomingMessage, state: MaintenanceState): boolean {
-  const token = /(?:^|;\s*)next-auth\.session-token=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
-  if (!token) return false;
+async function isAdminRequest(req: IncomingMessage, state: MaintenanceState): Promise<boolean> {
   try {
-    const payload = jwt.verify(decodeURIComponent(token), getJwtSecret(), {
-      algorithms: ["HS256"], // как в api-auth
-    }) as { id?: string };
-    return Boolean(payload.id) && state.adminIds.has(payload.id as string);
+    const user = await getUserFromIncomingMessage(req);
+    return !!user && state.adminIds.has(user.id);
   } catch {
     return false;
   }
@@ -30,7 +25,7 @@ export async function handleMaintenance(req: IncomingMessage, res: ServerRespons
   if (isMaintenanceExempt(pathname)) return false;
 
   const state = await getMaintenanceState();
-  if (!state.on || !state.message || isAdminRequest(req, state)) return false;
+  if (!state.on || !state.message || await isAdminRequest(req, state)) return false;
 
   const wantsPage = !pathname.startsWith("/api/") && (req.method === "GET" || req.method === "HEAD");
   res.statusCode = 503;

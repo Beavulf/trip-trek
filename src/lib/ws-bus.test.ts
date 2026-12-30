@@ -4,6 +4,8 @@ import { TripRooms } from "../../server/rooms";
 import { setupSocketHandlers } from "../../server/socket-handlers";
 import { evictUserFromTrip, setIo } from "./ws-bus";
 
+// Здесь проверяем комнаты уже аутентифицированного сокета. Для handshake есть отдельный тест.
+vi.mock("../../server/ws-auth", () => ({ bindSessionLifetime: () => true }));
 const check = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/db", () => ({ db: { tripMember: { findUnique: check } } }));
 

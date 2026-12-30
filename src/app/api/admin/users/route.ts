@@ -6,6 +6,7 @@ import { logAdmin } from "@/lib/admin-log";
 import { notifyUser } from "@/lib/notify";
 import { userRateLimit } from "@/lib/rate-limit";
 import { changePassword, validatePasswordPolicy } from "@/lib/password";
+import { disconnectSessions, lockSessionOwner, revokeDevices, SessionUnavailable } from "@/lib/device-sessions";
 
 // Никогда не отдаём password и служебные поля
 const SAFE_SELECT = {
@@ -313,7 +314,8 @@ export async function DELETE(req: NextRequest) {
   }
 
   try {
-    await db.$transaction(async (tx) => {
+    const revoked = await db.$transaction(async (tx) => {
+      await lockSessionOwner(tx, id);
       const splits = await tx.expense.findMany({
         where: { splitWith: { contains: id } },
         select: { id: true, splitWith: true },
@@ -326,12 +328,15 @@ export async function DELETE(req: NextRequest) {
           .join(",");
         await tx.expense.update({ where: { id: e.id }, data: { splitWith: rest } });
       }
+      const sessions = await revokeDevices(tx, id);
       await tx.user.delete({ where: { id } });
+      return sessions;
     });
+    disconnectSessions(revoked);
     await logAdmin(admin!.id, "user.delete", { type: "user", id, label: target.name }, { expenseCount: 0 });
     return NextResponse.json({ ok: true });
   } catch (e) {
-    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2025") {
+    if (e instanceof SessionUnavailable || e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2025") {
       return NextResponse.json({ error: "Пользователь не найден" }, { status: 404 });
     }
     console.error("[admin/users] DELETE failed:", e);

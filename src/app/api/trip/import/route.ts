@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { boundedBody } from "@/lib/limited-body";
+import { uploadKind } from "@/lib/upload-access";
 import { requireUser } from "@/lib/api-auth";
 import { tripCreateGate } from "@/lib/app-config";
 import { userRateLimit } from "@/lib/rate-limit";
@@ -179,15 +181,11 @@ export async function POST(req: NextRequest) {
   const limited = userRateLimit(req, userId, "import", 2, 60 * 60_000);
   if (limited) return limited;
 
-  // Бэкап — текст (фото в нём только ссылками), десятки МБ не бывает; тело читается в память целиком
-  const contentLength = Number(req.headers.get("content-length") ?? 0);
-  if (contentLength > MAX_IMPORT_BYTES) {
-    return NextResponse.json({ error: "Файл бэкапа слишком большой (макс 20MB)" }, { status: 413 });
-  }
-
+  const read = await boundedBody(req, MAX_IMPORT_BYTES);
+  if (read.error) return read.error;
   let body: BackupV2;
   try {
-    body = await req.json();
+    body = await read.body.json();
   } catch {
     return NextResponse.json({ error: "invalid json" }, { status: 400 });
   }
@@ -195,6 +193,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "invalid backup format" }, { status: 400 });
   }
 
+  if ((body.photos && !Array.isArray(body.photos)) || (body.foods && !Array.isArray(body.foods))) {
+    return NextResponse.json({ error: "invalid backup format" }, { status: 400 });
+  }
+  const sources = { members: { some: { userId, role: "owner" } } };
+  let skippedMedia = 0;
   // Чтение файла уже завершено. Блокировку держим только пока создаём поездку вместе со всеми данными.
   const imported = await tripCreateGate(userId, async (tx, user) => {
   // Создаём новую поездку и текущего пользователя как owner-участника
@@ -272,19 +275,20 @@ export async function POST(req: NextRequest) {
     if (p.lodgingId) placesByLodging.set(p.lodgingId, [...(placesByLodging.get(p.lodgingId) ?? []), newPlace.id]);
   }
 
-  // 3) Фото — url валиден только как внутренний /uploads/-путь этого
-  //    инстанса (тогда файл реально существует и отрендерится); внешние
-  //    и произвольные url не переносим — фото без файла не создаем.
+  // Ссылка из JSON сама по себе не даёт прав. Переносим только кадры из своих поездок.
   for (const ph of body.photos || []) {
-    const newDayId = ph.dayId ? dayIdMap.get(ph.dayId) : null;
-    if (!newDayId) continue;
-    if (typeof ph.url !== "string" || !ph.url.startsWith("/uploads/")) continue;
+    const newDayId = ph?.dayId ? dayIdMap.get(ph.dayId) : null;
+    const source = newDayId && uploadKind(ph.url) === "photo" && await tx.photo.findFirst({
+      where: { url: ph.url, trip: sources },
+      select: { url: true, thumbUrl: true, hiddenFromPublic: true, width: true, height: true },
+    });
+    if (!newDayId || !source) { skippedMedia++; continue; }
     await tx.photo.create({
       data: {
         tripId: trip.id,
         dayId: newDayId,
-        url: ph.url,
-        thumbUrl: (typeof ph.thumbUrl === "string" && ph.thumbUrl.startsWith("/uploads/") && ph.thumbUrl) || null,
+        ...source,
+        thumbUrl: uploadKind(source.thumbUrl) === "photo" ? source.thumbUrl : null,
         caption: ph.caption || null,
         lat: ph.lat ?? null,
         lng: ph.lng ?? null,
@@ -392,6 +396,10 @@ export async function POST(req: NextRequest) {
 
   // 10) Блюда
   for (const f of body.foods || []) {
+    const source = f.imageUrl && uploadKind(f.imageUrl) === "food" ? await tx.foodItem.findFirst({
+      where: { imageUrl: f.imageUrl, trip: sources }, select: { imageUrl: true },
+    }) : null;
+    if (f.imageUrl && !source) skippedMedia++;
     await tx.foodItem.create({
       data: {
         tripId: trip.id,
@@ -402,8 +410,7 @@ export async function POST(req: NextRequest) {
         place: f.place || null,
         price: f.price || null,
         emoji: f.emoji || null,
-        // Картинка блюда валидна только как /uploads/-путь этого инстанса
-        imageUrl: (typeof f.imageUrl === "string" && f.imageUrl.startsWith("/uploads/") && f.imageUrl) || null,
+        imageUrl: source?.imageUrl ?? null,
         tried: !!f.tried,
         rating: f.rating ?? null,
         order: f.order ?? 0,
@@ -452,7 +459,7 @@ export async function POST(req: NextRequest) {
     const name = (e as { name?: string } | null)?.name;
     const code = (e as { code?: string } | null)?.code;
     if (name === "PrismaClientValidationError" || (typeof code === "string" && IMPORT_DATA_ERROR_CODES.has(code))) {
-      console.error("[import] backup rejected:", e);
+      console.error("[import] backup rejected", { name, code });
       return null;
     }
     throw e;
@@ -462,5 +469,5 @@ export async function POST(req: NextRequest) {
   }
 
   if (!imported.ok) return NextResponse.json(imported.body, { status: imported.status });
-  return NextResponse.json({ ok: true, tripId: imported.trip.id, title: imported.trip.title });
+  return NextResponse.json({ ok: true, tripId: imported.trip.id, title: imported.trip.title, skippedMedia });
 }

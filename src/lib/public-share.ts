@@ -44,6 +44,29 @@ export function activeShareWhere(token: string, now = new Date()): Prisma.TripWh
 /** Фото, которые видно гостю (владелец может скрыть отдельные кадры) */
 export const PUBLIC_PHOTO_WHERE = { hiddenFromPublic: false } satisfies Prisma.PhotoWhereInput;
 
+type GuestPrivacy = { sharePhotoGps: boolean; shareLodging: boolean };
+type GuestPlace = { name: string; category: string; lodgingId: string | null };
+
+export function publicPlaceAllowed(settings: GuestPrivacy, place: GuestPlace) {
+  return settings.shareLodging || (place.category.toLowerCase() !== "hotel" && !place.lodgingId);
+}
+
+// И первая страница, и последующие порции галереи отдают один и тот же минимум.
+export function guestPhotoLocation(settings: GuestPrivacy, photo: {
+  place: GuestPlace | null; lat: number | null; lng: number | null;
+}) {
+  const hidden = photo.place && !publicPlaceAllowed(settings, photo.place);
+  return {
+    lat: settings.sharePhotoGps && !hidden ? photo.lat : null,
+    lng: settings.sharePhotoGps && !hidden ? photo.lng : null,
+    placeName: hidden ? null : photo.place?.name ?? null,
+  };
+}
+
+export function guestPrivacyKey(settings: GuestPrivacy) {
+  return Number(settings.sharePhotoGps) + 2 * Number(settings.shareLodging);
+}
+
 /** Никаких путей из хранилища в ответах гостю, в том числе в превью мессенджеров. */
 export function publicPhotoUrls(token: string, id: string) {
   const url = `/p/${encodeURIComponent(token)}/image/${encodeURIComponent(id)}`;

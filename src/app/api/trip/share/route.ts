@@ -23,6 +23,8 @@ const SHARE_SELECT = {
   shareEnabled: true,
   shareToken: true,
   shareAllowDownload: true,
+  sharePhotoGps: true,
+  shareLodging: true,
   shareExpiresAt: true,
 } as const;
 
@@ -30,11 +32,15 @@ function shareState(trip: {
   shareEnabled: boolean;
   shareToken: string | null;
   shareAllowDownload: boolean;
+  sharePhotoGps: boolean;
+  shareLodging: boolean;
   shareExpiresAt: Date | null;
 }) {
   return {
     enabled: trip.shareEnabled,
-    token: trip.shareToken,
+    token: trip.shareEnabled ? trip.shareToken : null,
+    photoGps: trip.sharePhotoGps,
+    lodging: trip.shareLodging,
     allowDownload: trip.shareAllowDownload,
     expiresAt: trip.shareExpiresAt?.toISOString() ?? null,
     expired: isShareExpired(trip.shareExpiresAt),
@@ -53,7 +59,7 @@ export async function GET(req: NextRequest) {
     select: SHARE_SELECT,
   });
   if (!trip) return NextResponse.json({ error: "Trip not found" }, { status: 404 });
-  return NextResponse.json(shareState(trip));
+  return NextResponse.json(shareState(trip), { headers: { "Cache-Control": "private, no-store" } });
 }
 
 // POST /api/trip/share { tripId, enabled?, rotate?, allowDownload?, expiresInDays? } — владелец.
@@ -65,6 +71,8 @@ export async function POST(req: NextRequest) {
     enabled?: boolean;
     rotate?: boolean;
     allowDownload?: boolean;
+    photoGps?: boolean;
+    lodging?: boolean;
     expiresInDays?: number | null;
   };
   const tripId = typeof body?.tripId === "string" ? body.tripId : "";
@@ -79,29 +87,39 @@ export async function POST(req: NextRequest) {
   if (hasExpiry && expiryDays === undefined) {
     return NextResponse.json({ error: "expiresInDays: 1, 7, 30, 90 или null" }, { status: 400 });
   }
-  if (!hasEnabled && !hasAllowDownload && !hasExpiry) {
-    return NextResponse.json({ error: "enabled, allowDownload or expiresInDays required" }, { status: 400 });
+  if (("photoGps" in body && typeof body.photoGps !== "boolean") ||
+      ("lodging" in body && typeof body.lodging !== "boolean")) {
+    return NextResponse.json({ error: "Неверные настройки приватности" }, { status: 400 });
+  }
+  if (!hasEnabled && !hasAllowDownload && !hasExpiry && !("photoGps" in body) && !("lodging" in body)) {
+    return NextResponse.json({ error: "Выберите настройку доступа" }, { status: 400 });
   }
 
   const data: {
     shareEnabled?: boolean;
     shareToken?: string | null;
     shareAllowDownload?: boolean;
+    sharePhotoGps?: boolean;
+    shareLodging?: boolean;
     shareExpiresAt?: Date | null;
   } = {};
   if (hasExpiry) data.shareExpiresAt = expiryDays === null ? null : shareExpiryFromDays(expiryDays!);
   if (hasEnabled) data.shareEnabled = body.enabled;
+  if (body.enabled === false) data.shareToken = null;
+  if (typeof body.photoGps === "boolean") data.sharePhotoGps = body.photoGps;
+  if (typeof body.lodging === "boolean") data.shareLodging = body.lodging;
   if (hasAllowDownload) data.shareAllowDownload = body.allowDownload;
   const trip = await withTripMembers(tripId, async (tx, members) => {
     if (!members.some((m) => m.userId === user.id && m.role === "owner")) return null;
     if (body.enabled === true) {
-      // После отключения можно вернуть прежний адрес. Явная смена отзывает его навсегда.
-      const existing = await tx.trip.findUnique({ where: { id: tripId }, select: { shareToken: true } });
-      if (body.rotate === true || !existing?.shareToken) data.shareToken = newShareToken();
+      const existing = await tx.trip.findUnique({ where: { id: tripId }, select: { shareEnabled: true, shareToken: true } });
+      // Закрытый адрес больше не оживает, в том числе у поездок до обновления.
+      if (!existing?.shareEnabled || body.rotate === true || !existing.shareToken) data.shareToken = newShareToken();
+      if (!existing?.shareEnabled && !hasExpiry) data.shareExpiresAt = shareExpiryFromDays(7);
     }
     return tx.trip.update({ where: { id: tripId }, data, select: SHARE_SELECT });
   });
   if (!trip) return NextResponse.json({ error: "Настройки ссылки доступны владельцу" }, { status: 403 });
   publish(tripId, "share:updated");
-  return NextResponse.json(shareState(trip));
+  return NextResponse.json(shareState(trip), { headers: { "Cache-Control": "private, no-store" } });
 }

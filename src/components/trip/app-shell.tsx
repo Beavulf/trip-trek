@@ -172,11 +172,11 @@ export function AppShell({ children, onTabIntent }: { children: ReactNode; onTab
   const tripLoading = summary.isLoading;
   const denied = summary.error && "status" in summary.error && [401, 403, 404].includes(Number(summary.error.status));
   const trip = denied ? undefined : summary.data;
-  // Приглашать могут все участники, пока владелец не ограничил это в «О поездке»
+  // Полномочие выдаёт сервер вместе с кодом. Зрителям приглашения недоступны.
   const myRole = trip?.participants.find(
     (p) => p.id === (session?.user as { id?: string } | undefined)?.id
   )?.role;
-  const canInvite = !!trip && !!myRole && (myRole === "owner" || trip.settings.allowMemberInvites !== false);
+  const canInvite = !!trip?.settings.inviteCode && !!myRole && myRole !== "viewer";
   // Зритель — read-only: FAB быстрых добавлений ему не нужен (API всё равно 403)
   const canEdit = myRole === "owner" || myRole === "member";
   const headerRef = useRef<HTMLElement>(null);

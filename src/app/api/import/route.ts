@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { boundedBody } from "@/lib/limited-body";
+import { uploadKind } from "@/lib/upload-access";
 import { requireTripOwner } from "@/lib/api-auth";
 import { userRateLimit } from "@/lib/rate-limit";
 import { sanitizeImportedSplit, pickOriginalAmount } from "@/lib/budget/expense-input";
@@ -24,12 +26,12 @@ export async function POST(req: NextRequest) {
     const limited = userRateLimit(req, user!.id, "import", 10, 3600_000);
     if (limited) return limited;
 
-    const len = Number(req.headers.get("content-length") || 0);
-    if (len > 5 * 1024 * 1024) {
-      return NextResponse.json({ error: "Файл слишком большой (макс 5MB)" }, { status: 413 });
+    const read = await boundedBody(req, 5 * 1024 * 1024);
+    if (read.error) return read.error;
+    const body = await read.body.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: "Не удалось прочитать данные поездки" }, { status: 400 });
     }
-
-    const body = await req.json();
 
     if (body.app && body.app !== "TripTrek") {
       return NextResponse.json({ error: "Это не файл TripTrek" }, { status: 400 });
@@ -203,6 +205,10 @@ export async function POST(req: NextRequest) {
 
       if (Array.isArray(body.foods)) {
         for (const f of body.foods) {
+          const linked = uploadKind(f.imageUrl) === "food" ? await tx.foodItem.findFirst({
+            where: { imageUrl: f.imageUrl, trip: { members: { some: { userId: user.id, role: "owner" } } } },
+            select: { imageUrl: true },
+          }) : null;
           await tx.foodItem.create({
             data: {
               id: newId(),
@@ -214,7 +220,7 @@ export async function POST(req: NextRequest) {
               place: f.place || null,
               price: f.price ?? null,
               emoji: f.emoji || null,
-              imageUrl: f.imageUrl || null,
+              imageUrl: linked?.imageUrl ?? null,
               tried: !!f.tried,
               rating: f.rating ?? null,
               order: f.order || 0,

@@ -3,6 +3,9 @@ import { db } from "@/lib/db";
 import { notifyUser } from "@/lib/notify";
 import { sendMail } from "@/lib/mail/mailer";
 import { passwordChangedEmail } from "@/lib/mail/templates";
+import { disconnectSessions, lockSessionOwner, requireActiveDevice, revokeDevices, SessionUnavailable } from "./device-sessions";
+import { writeSessionCookie } from "./session-cookie";
+import type { NextRequest, NextResponse } from "next/server";
 
 // Пароль — единая точка записи. Любой сценарий (сброс по ссылке, смена в профиле,
 // смена админом) проходит через changePassword: хеш + passwordChangedAt +
@@ -21,18 +24,35 @@ export function hashPassword(password: string): Promise<string> {
  * Записать новый пароль пользователю и сделать всё, что из этого следует.
  * Сам не проверяет права и старый пароль. Никогда не бросает после записи пароля.
  */
-export async function changePassword(userId: string, newPassword: string): Promise<number> {
+export async function changePassword(userId: string, newPassword: string, source?:
+  | { resetHash: string }
+  | { req: NextRequest; response: NextResponse; sessionId: string; verifiedHash: string }
+): Promise<number> {
   const password = await hashPassword(newPassword);
-  const passwordChangedAt = new Date();
-
-  const user = await db.user.update({
-    where: { id: userId },
-    data: { password, passwordChangedAt },
-    select: { email: true, name: true },
+  const { user, ids, passwordChangedAt } = await db.$transaction(async tx => {
+    const owner = await lockSessionOwner(tx, userId);
+    if (source && "resetHash" in source) {
+      const burned = await tx.passwordResetToken.deleteMany({
+        where: { userId, tokenHash: source.resetHash, expiresAt: { gt: new Date() } },
+      });
+      if (!burned.count) throw new SessionUnavailable();
+    }
+    const current = source && "sessionId" in source ? source : undefined;
+    if (current) await requireActiveDevice(tx, userId, current.sessionId);
+    const passwordChangedAt = new Date(Math.max(Date.now(), (owner.passwordChangedAt?.getTime() ?? 0) + 1));
+    const user = await tx.user.update({
+      where: { id: userId, password: current?.verifiedHash },
+      data: { password, passwordChangedAt, legacySessionsBlocked: true },
+      select: { id: true, email: true, name: true, emoji: true, color: true, plan: true, passwordChangedAt: true },
+    });
+    await tx.passwordResetToken.deleteMany({ where: { userId } });
+    const ids = await revokeDevices(tx, userId);
+    // В профиле перевыпускаем сессию атомарно со сменой пароля.
+    // Ни администратору, ни получателю ссылки сброса cookie не выдаём.
+    if (current) await writeSessionCookie(tx, current.req, current.response, user);
+    return { user, ids, passwordChangedAt };
   });
-
-  // Живые ссылки сброса умирают вместе со старым паролем
-  await db.passwordResetToken.deleteMany({ where: { userId } }).catch(() => {});
+  disconnectSessions(ids);
 
   // Колокольчик в приложении. Формулировка нейтральная: подходит и смене
   // самого пользователем, и сбросу по ссылке, и замене пароля админом

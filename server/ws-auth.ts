@@ -1,7 +1,8 @@
 import type { Socket } from "socket.io";
-import jwt from "jsonwebtoken";
-import { getJwtSecret, sessionIsCurrent, type SessionStamp } from "../src/lib/api-auth";
-import { db } from "../src/lib/db";
+import { getUserFromIncomingMessage } from "../src/lib/api-auth";
+import { beginSessionCheck } from "../src/lib/ws-bus";
+
+const pending = new WeakMap<Socket, ReturnType<typeof beginSessionCheck>>();
 
 // Handshake-аутентификация socket.io: тот же JWT из cookie next-auth.session-token,
 // что проверяют HTTP-маршруты (src/lib/api-auth.ts). Без валидного токена
@@ -9,35 +10,42 @@ import { db } from "../src/lib/db";
 type HandshakeNext = (err?: Error) => void;
 
 export async function wsHandshakeAuth(socket: Socket, next: HandshakeNext): Promise<void> {
+  const finish = beginSessionCheck();
   try {
-    const cookieHeader = socket.handshake.headers.cookie || "";
-    const token = /(?:^|;\s*)next-auth\.session-token=([^;]+)/.exec(cookieHeader)?.[1];
-    if (!token) return next(new Error("unauthorized"));
-    const payload = jwt.verify(decodeURIComponent(token), getJwtSecret(), {
-      algorithms: ["HS256"], // задан жёстко — как в api-auth
-    }) as SessionStamp & {
-      id?: string;
-      sub?: string;
-    };
-    const userId = payload.id || payload.sub;
-    if (!userId) return next(new Error("unauthorized"));
-
-    // Тот же инвариант ревокации, что в HTTP-гардах (api-auth.ts): токен,
-    // выпущенный до смены пароля, не должен жить и на WS-канале — иначе
-    // украденный токен получал бы события поездки ещё 30 дней после сброса
-    // (аудит 2026-09-12). Заодно проверяем, что юзер существует.
-    const user = await db.user.findUnique({
-      where: { id: userId },
-      select: { passwordChangedAt: true },
-    });
-    if (!user) return next(new Error("unauthorized"));
-    if (!sessionIsCurrent(payload, user.passwordChangedAt)) {
+    const user = await getUserFromIncomingMessage(socket.request);
+    if (!user || socket.conn.readyState !== "open") {
+      finish();
       return next(new Error("unauthorized"));
     }
-
-    socket.data.userId = userId;
+    socket.data.userId = user.id;
+    socket.data.sessionId = user.sessionId;
+    socket.data.sessionExpiresAt = user.sessionExpiresAt;
+    pending.set(socket, finish);
+    socket.conn.once("close", finish);
     next();
   } catch {
-    next(new Error("unauthorized"));
+    finish();
+    next(new Error("unavailable"));
   }
+}
+
+export function bindSessionLifetime(socket: Socket) {
+  const expiresAt = socket.data.sessionExpiresAt;
+  const finish = pending.get(socket);
+  pending.delete(socket);
+  if (finish) socket.conn.off("close", finish);
+  if (!finish || finish().has(socket.data.sessionId) || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+    socket.disconnect(true);
+    return false;
+  }
+  // 30 дней больше максимального интервала таймера JS.
+  let timer: ReturnType<typeof setTimeout>;
+  function schedule() {
+    const remaining = expiresAt - Date.now();
+    if (remaining <= 0) socket.disconnect(true);
+    else timer = setTimeout(schedule, Math.min(remaining, 2_147_483_647));
+  }
+  schedule();
+  socket.once("disconnect", () => clearTimeout(timer));
+  return true;
 }

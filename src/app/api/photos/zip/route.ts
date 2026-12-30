@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { rateLimitMiddleware } from "@/lib/rate-limit";
 import { requireTripMember } from "@/lib/api-auth";
+import { uploadKind } from "@/lib/upload-access";
 import { UPLOADS_ROOT } from "@/lib/storage/root";
 import { PUBLIC_PHOTO_ORDER } from "@/lib/public-photos";
 import { zipStream, zipEntryName, type ZipEntry } from "@/lib/zip";
@@ -53,6 +54,7 @@ export async function GET(req: NextRequest) {
   async function* entries(): AsyncIterable<ZipEntry> {
     for (let i = 0; i < photos.length; i++) {
       const photo = photos[i];
+      if (uploadKind(photo.url) !== "photo") continue;
       const file = path.basename(photo.url);
       const ext = path.extname(file);
       const base = [
