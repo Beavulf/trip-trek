@@ -68,7 +68,7 @@ export const TRIP_TEMPLATES: TripTemplate[] = [
         dayNumber: 1, city: "Гуанчжоу", cityKey: "guangzhou", title: "Прилёт и акклиматизация",
         summary: "Прибытие, заселение, лёгкая прогулка", accentColor: "#f97316",
         places: [
-          { name: "Canton Tower", description: "Смотровая башня 600м, вид на город", category: "viewpoint", lat: 23.1066, lng: 113.3245, timeOfDay: "evening", budget: 15, address: "Yuejiang W Rd" },
+          { name: "Canton Tower", description: "Смотровая башня высотой 600 м с видом на город. Метка на пешеходной дорожке рядом с башней. Вход ищите по указателям.", category: "viewpoint", lat: 23.10705, lng: 113.32386, timeOfDay: "evening", budget: 15, address: "Yuejiang W Rd" },
           { name: "Beijing Road", description: "Пешеходная улица, шопинг", category: "market", lat: 23.1255, lng: 113.2643, timeOfDay: "night", budget: 30, address: "Beijing Rd" },
         ],
       },
