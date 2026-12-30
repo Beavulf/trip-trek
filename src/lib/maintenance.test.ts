@@ -19,6 +19,7 @@ describe("isMaintenanceExempt", () => {
   it.each([
     "/api/health",
     "/api/app-status",
+    "/api/android/download",
     "/api/auth/custom-login",
     "/api/auth/custom-signout",
     "/_next/static/chunks/app.js",

@@ -6,8 +6,7 @@ import { toast } from "sonner";
 import { cn, plural } from "@/lib/utils";
 import { budgetMeter } from "@/lib/budget/overview";
 import { moneyExact, moneyWhole } from "@/lib/budget/format";
-import { useUpdateTripBudget } from "@/hooks/use-trip";
-import { AnimatedNumber } from "./AnimatedNumber";
+import { useCurrentTripId, useUpdateTripBudget } from "@/hooks/use-trip";
 import { BudgetMeter } from "./BudgetMeter";
 
 interface BudgetHeroProps {
@@ -44,34 +43,32 @@ export function BudgetHero({
   debts = null,
   onShowDebts,
 }: BudgetHeroProps) {
+  const tripId = useCurrentTripId();
   const update = useUpdateTripBudget();
   const [editing, setEditing] = useState(false);
   const [val, setVal] = useState(String(totalBudget));
-  // Почему поле закрылось: "cancel" — не сохранять, "save" — уже сохраняем.
-  // Без него blur от клика по ✕ (или Escape) успевает вызвать save раньше onClick.
-  const closeReason = useRef<"cancel" | "save" | null>(null);
+  const saving = useRef(false);
 
   const openEditor = () => {
-    closeReason.current = null;
     setVal(String(totalBudget));
     setEditing(true);
   };
 
   const save = () => {
-    if (closeReason.current === "save" || update.isPending) return;
+    if (!canEdit || saving.current || update.isPending) return;
     const num = parseFloat(val);
-    if (isNaN(num) || num < 0) {
+    if (!Number.isFinite(num) || num < 0) {
       toast.error("Введите корректную сумму");
       return;
     }
-    closeReason.current = "save";
-    update.mutate(num, {
+    saving.current = true;
+    update.mutate({ tripId, totalBudget: num }, {
+      onSettled: () => { saving.current = false; },
       onSuccess: () => {
         toast.success("Бюджет обновлён");
         setEditing(false);
       },
       onError: (err) => {
-        closeReason.current = null;
         toast.error("Не удалось обновить бюджет", {
           description: err instanceof Error ? err.message : "Попробуйте ещё раз",
         });
@@ -80,8 +77,7 @@ export function BudgetHero({
   };
 
   const cancel = () => {
-    closeReason.current = "cancel";
-    setEditing(false);
+    if (!saving.current) setEditing(false);
   };
 
   const hasBudget = totalBudget > 0;
@@ -105,10 +101,10 @@ export function BudgetHero({
         <div className="min-w-0">
           <div className="text-sm font-medium text-white/90">Потрачено</div>
           <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-            <span className="text-[2.625rem] font-bold leading-none tracking-tight tabular-nums">
-              <AnimatedNumber value={totalSpent} format={(v) => moneyWhole(sym, v)} />
+            <span className="text-[2.625rem] font-bold leading-none tracking-tight tabular-nums [overflow-wrap:anywhere]" title={moneyExact(sym, totalSpent)}>
+              {moneyWhole(sym, totalSpent)}
             </span>
-            {editing ? (
+            {editing && canEdit ? (
               <span className="flex items-center gap-1.5">
                 <span className="text-white/90">из {sym}</span>
                 <input
@@ -120,30 +116,18 @@ export function BudgetHero({
                     if (e.key === "Enter") save();
                     if (e.key === "Escape") cancel();
                   }}
-                  onBlur={() => {
-                    // Флаг "cancel" одноразовый: если тап по ✕ сорвался и click не пришёл,
-                    // следующий уход из поля снова должен сохранять
-                    if (closeReason.current === "cancel") {
-                      closeReason.current = null;
-                      return;
-                    }
-                    save();
-                  }}
+                  disabled={update.isPending}
                   autoFocus
                   aria-label="Бюджет поездки"
                   className="w-24 rounded-lg bg-white/15 px-2 py-1 text-lg font-bold tabular-nums outline-none placeholder:text-white/60"
                   placeholder="1100"
                 />
-                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={save} disabled={update.isPending} aria-label="Сохранить бюджет" className="grid size-11 place-items-center rounded-xl bg-white/20 transition-[background-color,transform] hover:bg-white/30 active:scale-95 disabled:opacity-50">
+                <button type="button" onClick={save} disabled={update.isPending} aria-label="Сохранить бюджет" className="grid size-11 place-items-center rounded-xl bg-white/20 transition-[background-color,transform] hover:bg-white/30 active:scale-95 disabled:opacity-50">
                   <Check className="size-4" />
                 </button>
                 <button
                   type="button"
-                  // pointerdown приходит раньше blur инпута — ставим флаг до того, как blur вызовет save
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                    closeReason.current = "cancel";
-                  }}
+                  disabled={update.isPending}
                   onClick={cancel}
                   aria-label="Отменить"
                   className="grid size-11 place-items-center rounded-xl bg-white/20 transition-[background-color,transform] hover:bg-white/30 active:scale-95"
@@ -173,7 +157,6 @@ export function BudgetHero({
         <>
           <BudgetMeter
             meter={meter}
-            animateIn
             className="mt-4 h-3 bg-black/20"
             fillClassName="bg-white"
             overClassName="bg-amber-300"

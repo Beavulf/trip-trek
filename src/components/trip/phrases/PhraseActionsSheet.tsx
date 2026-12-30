@@ -20,10 +20,12 @@ import { detectLanguage } from "@/lib/language-detect";
 
 export function PhraseActionsSheet({
   phrase,
+  canEdit,
   onOpenChange,
   onShowBig,
 }: {
   phrase: Phrase | null;
+  canEdit: boolean;
   onOpenChange: (v: boolean) => void;
   onShowBig: (p: Phrase) => void;
 }) {
@@ -31,23 +33,13 @@ export function PhraseActionsSheet({
   const update = useUpdatePhrase();
   const del = useDeletePhrase();
 
-  // Черновик полей — пересобираем при смене фразы
-  const [ru, setRu] = useState("");
-  const [foreign, setForeign] = useState("");
-  const [pinyin, setPinyin] = useState("");
-  const [category, setCategory] = useState("basics");
+  // Родитель меняет key по id. Обновление списка не затирает несохранённый перевод.
+  const [ru, setRu] = useState(phrase?.ru ?? "");
+  const [foreign, setForeign] = useState(phrase?.cn ?? "");
+  const [pinyin, setPinyin] = useState(phrase?.pinyin ?? "");
+  const [category, setCategory] = useState(phrase?.category ?? "basics");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [speaking, setSpeaking] = useState(false);
-
-  useEffect(() => {
-    if (phrase) {
-      setRu(phrase.ru);
-      setForeign(phrase.cn);
-      setPinyin(phrase.pinyin);
-      setCategory(phrase.category);
-      setConfirmDelete(false);
-    }
-  }, [phrase]);
 
   if (!phrase) return null;
   const lang = detectLanguage(phrase.cn, phrase.language);
@@ -155,7 +147,7 @@ export function PhraseActionsSheet({
         </button>
 
         {/* Правка */}
-        <div className="border-t border-border pt-4 space-y-3">
+        {canEdit && <div className="border-t border-border pt-4 space-y-3">
           <div>
             <label className="text-xs font-medium text-muted-foreground" htmlFor="phrase-ru">По-русски</label>
             <input
@@ -237,7 +229,7 @@ export function PhraseActionsSheet({
           <p className="text-[10px] text-muted-foreground text-center">
             Фразы общие для всей компании — изменения видят все
           </p>
-        </div>
+        </div>}
       </div>
     </MobileBottomSheet>
   );

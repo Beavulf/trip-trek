@@ -1,7 +1,8 @@
 "use client";
 
+import { useTabState } from "./tab-memory";
+
 import { useTrip, useExpenses, useFoods, useChecklist, useCurrentTripId, useCurrency } from "@/hooks/use-trip";
-import { motion } from "framer-motion";
 import { Trophy, Target, Share2, Loader2, Sparkles, ArrowRight, CheckCircle2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -113,7 +114,7 @@ async function shareText(text: string, title: string) {
 
 export function Achievements() {
   const tripId = useCurrentTripId();
-  const { setTripSwitcherOpen, setActiveTab, setInfoView } = useTripStore();
+  const { setTripSwitcherOpen, setActiveTab, setInfoView } = useTripStore.getState();
   // Награда за чек-лист ведёт в него, а вкладка «Инфо» в поездке открывается на справке
   const goToTab = (tab: TripTab) => {
     if (tab === "info") setInfoView("checklist");
@@ -125,7 +126,7 @@ export function Achievements() {
   const { data: checklist, isLoading: checklistLoading } = useChecklist();
   const { data: fx } = useCurrency();
 
-  const [filter, setFilter] = useState<Filter>("all");
+  const [filter, setFilter] = useTabState<Filter>("filter", "all");
   const [sheetId, setSheetId] = useState<string | null>(null);
   const [freshIds, setFreshIds] = useState<string[]>([]);
   const [celebration, setCelebration] = useState<BadgeCelebration | null>(null);
@@ -353,11 +354,10 @@ export function Achievements() {
       {/* Сетка бейджей */}
       {visible.length > 0 ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-          {visible.map((a, i) => (
+          {visible.map((a) => (
             <AchievementCard
               key={a.id}
               badge={a}
-              index={i}
               sym={sym}
               fresh={freshIds.includes(a.id)}
               onOpen={() => setSheetId(a.id)}
@@ -490,24 +490,19 @@ function NextBadgePlaque({ badge, sym, onGo }: { badge: Badge; sym: string; onGo
 
 /* ---------- карточка в сетке ---------- */
 
-function AchievementCard({ badge, index, sym, fresh, onOpen }: {
+function AchievementCard({ badge, sym, fresh, onOpen }: {
   badge: Badge;
-  index: number;
   sym: string;
   fresh: boolean;
   onOpen: () => void;
 }) {
   return (
-    <motion.button
+    <button
       type="button"
-      initial={{ opacity: 0, scale: 0.94 }}
-      animate={{ opacity: 1, scale: 1 }}
-      whileTap={{ scale: 0.96 }}
-      transition={{ delay: Math.min(index * 0.03, 0.3), type: "spring", stiffness: 300, damping: 25 }}
       onClick={onOpen}
       aria-label={`${badge.title}. ${badge.unlocked ? "Получено" : `Прогресс ${badge.current} из ${badge.target}`}. Открыть детали`}
       className={cn(
-        "rounded-2xl border p-3 text-center relative overflow-hidden",
+        "rounded-2xl border p-3 text-center relative overflow-hidden active:scale-[0.98] motion-safe:transition-transform",
         badge.unlocked
           ? "bg-gradient-to-br from-amber-500/10 to-orange-500/10 border-amber-500/40"
           : "bg-card border-border",
@@ -547,7 +542,7 @@ function AchievementCard({ badge, index, sym, fresh, onOpen }: {
           </div>
         )}
       </div>
-    </motion.button>
+    </button>
   );
 }
 

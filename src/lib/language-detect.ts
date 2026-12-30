@@ -61,6 +61,11 @@ const LANGS: Record<string, LangRow> = {
   ru: ["ru-RU", "русский", false],
 };
 
+/** Для ручного ввода доступны и языки, для которых пока нет готового набора. */
+export const phraseLanguages = Object.entries(LANGS)
+  .map(([code, [, name]]) => ({ code, label: name.charAt(0).toUpperCase() + name.slice(1) }))
+  .sort((a, b) => a.label.localeCompare(b.label, "ru"));
+
 function langOf(code: string): DetectedLang {
   const [langCode, langName, isLatin] = LANGS[code];
   return { langCode, langPrefix: code, translateSl: code === "zh" ? "zh-CN" : code, langName, isLatin };

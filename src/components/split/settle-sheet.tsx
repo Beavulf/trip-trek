@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ArrowRight, Check, Copy, CreditCard, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -8,7 +8,7 @@ import { currencySymbol } from "@/lib/currencies";
 import { pairNet } from "@/lib/split/balances";
 import { localDateKey } from "@/lib/split/dates";
 import { centsToInput, formatCents, parseAmountToCents } from "@/lib/split/money";
-import { useSavePayment } from "@/hooks/split/use-split";
+import { paymentForSubmit, useSavePayment, type PaymentForm } from "@/hooks/split/use-split";
 import type { GroupModel } from "@/hooks/split/use-group-model";
 import { MobileBottomSheet } from "@/components/trip/mobile-bottom-sheet";
 import { StickySubmit } from "@/components/trip/quick-add/StickySubmit";
@@ -49,6 +49,8 @@ function SettleBody({ model, target, onDone }: { model: GroupModel; target: Sett
   const group = model.group!;
   const me = group.myMemberId;
   const save = useSavePayment(group.id, me);
+  const lastAttempt = useRef<PaymentForm | null>(null);
+  const submitting = useRef(false);
   const today = useMemo(() => localDateKey(), []);
   const yesterday = useMemo(() => {
     const d = new Date();
@@ -80,27 +82,30 @@ function SettleBody({ model, target, onDone }: { model: GroupModel; target: Sett
   const canSubmit = amountCents > 0 && !!otherId && !save.isPending;
 
   const submit = async () => {
+    // Второе нажатие может прийти до перерисовки кнопки в состоянии isPending.
+    if (submitting.current) return;
     if (!canSubmit) {
       if (!otherId) toast.error("Выбери, с кем рассчитываешься");
       else toast.error("Введи сумму");
       return;
     }
+    submitting.current = true;
     try {
-      await save.mutateAsync({
+      lastAttempt.current = paymentForSubmit({
         fromId,
         toId,
         amountCents,
         paidOn,
         note: note.trim() || null,
         expenseId: target?.expenseId ?? null,
-        // Ключ идемпотентности: двойной тап и ретрай сети не создают второй перевод
-        clientKey: `pay-${me}-${fromId}-${toId}-${amountCents}-${Date.now()}`,
-      });
+      }, lastAttempt.current);
+      await save.mutateAsync(lastAttempt.current);
       toast.success("Перевод записан ✅", {
         description: `${direction === "gave" ? "Ты отдал(а)" : "Тебе отдал(а)"} ${formatCents(amountCents, group.currency)}${other ? ` · ${other.name}` : ""}`,
       });
       onDone();
     } catch (err) {
+      submitting.current = false;
       toast.error("Не удалось записать перевод", { description: err instanceof Error ? err.message : "Попробуй ещё раз" });
     }
   };
@@ -125,7 +130,7 @@ function SettleBody({ model, target, onDone }: { model: GroupModel; target: Sett
             <ArrowRight className="size-4 text-muted-foreground" />
             <Person model={model} id={toId} />
           </div>
-          {target.forLabel && <p className="mt-2 text-center text-xs text-muted-foreground px-3 truncate">за «{target.forLabel}»</p>}
+          {target.forLabel && <p className="mt-2 text-center text-xs text-muted-foreground px-3 [overflow-wrap:anywhere]">за «{target.forLabel}»</p>}
         </div>
       ) : (
         <div>
@@ -231,7 +236,7 @@ function SettleBody({ model, target, onDone }: { model: GroupModel; target: Sett
       </div>
 
       <div className="space-y-1.5">
-        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Заметка (необязательно): как перевели" maxLength={500} className={cn(inputClass, "text-sm")} />
+        <input value={note} onChange={(e) => setNote(e.target.value)} aria-label="Заметка о переводе" placeholder="Заметка (необязательно)" maxLength={500} className={cn(inputClass, "text-sm")} />
         {/* Рассчитываются не только картой: вместо денег часто оплачивают что-то за человека */}
         <div className="flex gap-1.5 flex-wrap">
           {HOW_NOTES.map((h) => (
@@ -273,7 +278,7 @@ function Person({ model, id }: { model: GroupModel; id: string }) {
   return (
     <div className="flex flex-col items-center gap-1 min-w-16">
       {m && <MemberAvatar member={m} className="size-10" />}
-      <span className="text-xs font-medium truncate max-w-24">{isMe ? "Я" : (m?.name ?? "Бывший участник")}</span>
+      <span className="max-w-36 text-center text-xs font-medium [overflow-wrap:anywhere]">{isMe ? "Я" : (m?.name ?? "Бывший участник")}</span>
     </div>
   );
 }

@@ -1,6 +1,5 @@
 "use client";
 
-import { motion } from "framer-motion";
 import {
   CheckCircle2,
   Circle,
@@ -33,13 +32,12 @@ interface PlaceRowProps {
 
 export function PlaceRow({ place, accentColor, currency, hideTime = false, canEdit = true, onOpen }: PlaceRowProps) {
   const update = useUpdatePlace();
-  const { setActiveTab } = useTripStore();
+  const setActiveTab = useTripStore((s) => s.setActiveTab);
   const meta = CATEGORY_META[place.category];
   const visited = place.status === "visited";
   const isCurrent = place.status === "current";
 
-  const toggle = async (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const toggle = async () => {
     try {
       await update.mutateAsync({ id: place.id, status: visited ? "planned" : "visited" });
       haptic();
@@ -51,37 +49,31 @@ export function PlaceRow({ place, accentColor, currency, hideTime = false, canEd
     }
   };
 
-  const showOnMap = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const showOnMap = () => {
     focusOnMap({ lat: place.lat, lng: place.lng, placeId: place.id });
     setActiveTab("map" as TripTab);
   };
 
-  // Без layout-пропа: он удваивал framer projection-узлы на каждую строку и
-  // фризил вход на вкладку (аудит 2026-10-02); перетаскивание анимирует сам
-  // Reorder.Item, плавное расступание соседей — приемлемая цена.
+  // У кнопки названия расширенная область на всю строку. Кнопки статуса
+  // и навигации выше неё, Enter и Пробел срабатывают только на цели фокуса.
   return (
-    <motion.div
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); } }}
-      whileTap={{ scale: 0.99 }}
+    <div
       className={cn(
-        "flex items-center gap-2.5 p-2.5 rounded-xl cursor-pointer transition-colors group relative overflow-hidden",
+        "flex items-center gap-1 sm:gap-2.5 px-1 sm:px-2.5 py-2 rounded-xl transition-colors group relative",
         visited ? "bg-green-500/5" : isCurrent ? "bg-orange-500/10" : "hover:bg-accent"
       )}
     >
       {/* Левая цветная полоска категории */}
       <div
-        className="absolute left-0 top-0 bottom-0 w-1"
+        className="absolute left-0 inset-y-3 w-0.5 rounded-full"
         style={{ background: visited ? "#22c55e" : isCurrent ? "#f97316" : meta?.color ?? accentColor }}
       />
       {canEdit ? (
         <button
           type="button"
           onClick={toggle}
-          className="shrink-0 ml-0.5 size-11 grid place-items-center rounded-xl transition-transform active:scale-90"
+          disabled={update.isPending}
+          className="relative z-10 shrink-0 size-11 disabled:opacity-60 grid place-items-center rounded-xl transition-transform active:scale-90"
           aria-label={visited ? "Отметить как запланированное" : "Отметить посещённым"}
         >
           {visited ? (
@@ -96,65 +88,72 @@ export function PlaceRow({ place, accentColor, currency, hideTime = false, canEd
         </span>
       )}
       <div
-        className="size-9 rounded-lg grid place-items-center text-lg shrink-0 transition-transform group-hover:scale-110"
+        aria-hidden="true"
+        className="size-9 rounded-lg hidden sm:grid place-items-center text-lg shrink-0 transition-transform group-hover:scale-110"
         style={{ background: `${meta?.color}22` }}
       >
         {meta?.emoji}
       </div>
-      <div className="min-w-0 flex-1">
-        {/* Без зачёркивания: в завершённой поездке зачёркнут почти весь маршрут, а его хочется читать.
-            Посещённое и так видно по зелёной отметке */}
-        <div className="text-sm font-medium leading-tight break-words">{place.name}</div>
-        {/* Адрес */}
-        {place.address && (
-          <div className="flex items-start gap-1 text-[11px] text-muted-foreground mt-0.5">
-            <MapPin className="size-3 mt-px shrink-0" aria-hidden="true" />
-            <span className="line-clamp-1">{place.address}</span>
-          </div>
-        )}
-        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground mt-0.5 flex-wrap">
-          {isCurrent && (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide text-orange-600 bg-orange-500/15">
-              <span className="relative flex size-1.5" aria-hidden="true">
-                <span className="absolute inline-flex size-full rounded-full bg-orange-500 opacity-75 animate-ping" />
-                <span className="relative inline-flex size-1.5 rounded-full bg-orange-500" />
+      <div className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-2">
+        <div className="min-w-0 flex-1">
+          {/* Без зачёркивания: в завершённой поездке зачёркнут почти весь маршрут, а его хочется читать.
+              Посещённое и так видно по зелёной отметке */}
+          <button
+            type="button"
+            className="block w-full text-left text-sm font-semibold leading-snug break-words after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-primary"
+            onClick={onOpen}
+          >
+            <span className="mr-1 sm:hidden" aria-hidden="true">{meta?.emoji}</span>
+            <span>{place.name}</span>
+          </button>
+          {/* Адрес */}
+          {place.address && (
+            <div className="flex items-start gap-1 text-xs text-muted-foreground mt-1">
+              <MapPin className="size-3 mt-px shrink-0" aria-hidden="true" />
+              <span className="truncate">{place.address}</span>
+            </div>
+          )}
+          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground mt-0.5 flex-wrap">
+            {isCurrent && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide text-orange-600 bg-orange-500/15">
+                <span className="relative flex size-1.5" aria-hidden="true">
+                  <span className="absolute inline-flex size-full rounded-full bg-orange-500 opacity-75 animate-ping" />
+                  <span className="relative inline-flex size-1.5 rounded-full bg-orange-500" />
+                </span>
+                Сейчас
               </span>
-              Сейчас
-            </span>
-          )}
-          {place.timeOfDay && !hideTime && (
-            <span className="flex items-center gap-0.5"><Clock className="size-3" aria-hidden="true" /> {timeLabel(place.timeOfDay)}</span>
-          )}
-          {place.budget ? (
-            <span className="tabular-nums">{moneyWhole(currency ?? "$", place.budget)}</span>
-          ) : null}
-          {place.rating ? <span className="flex items-center gap-0.5 text-amber-500"><Star className="size-2.5 fill-current" /> {place.rating}</span> : null}
+            )}
+            {place.timeOfDay && !hideTime && (
+              <span className="flex items-center gap-0.5"><Clock className="size-3" aria-hidden="true" /> {timeLabel(place.timeOfDay)}</span>
+            )}
+            {place.budget ? (
+              <span className="tabular-nums">{moneyWhole(currency ?? "$", place.budget)}</span>
+            ) : null}
+            {place.rating ? <span className="flex items-center gap-0.5 text-amber-500"><Star className="size-2.5 fill-current" /> {place.rating}</span> : null}
+          </div>
         </div>
-        {/* Действия иконками, не текстом: на 390px текстовым ссылкам не хватает
-            колонки (аудит 2026-10-03) и они переносились в столбик */}
-        <div className="flex items-center gap-1 mt-0.5 -ml-2.5 -mb-1.5">
+        <div className="flex items-center gap-1 -ml-2.5 -mb-1.5 sm:m-0">
           <a
             href={directionsUrl(place)}
             target="_blank"
             rel="noopener noreferrer"
-            onClick={(e) => e.stopPropagation()}
             title="Как добраться"
             aria-label="Как добраться"
-            className="size-10 rounded-lg grid place-items-center text-primary hover:bg-accent transition-colors"
+            className="relative z-10 h-11 min-w-11 rounded-lg flex items-center justify-center gap-1.5 px-2 text-xs text-primary hover:bg-accent transition-colors"
           >
-            <Navigation className="size-4" />
+            <Navigation className="size-4" /> <span className="hidden min-[360px]:inline sm:hidden">Как добраться</span>
           </a>
           <button
             type="button"
             onClick={showOnMap}
             title="Показать на карте поездки"
             aria-label="Показать на карте поездки"
-            className="size-10 rounded-lg grid place-items-center text-muted-foreground hover:text-primary hover:bg-accent transition-[color,background-color,transform] active:scale-90"
+            className="relative z-10 h-11 min-w-11 rounded-lg flex items-center justify-center gap-1.5 px-2 text-xs text-muted-foreground hover:text-primary hover:bg-accent transition-[color,background-color,transform] active:scale-90"
           >
-            <MapPin className="size-4" />
+            <MapPin className="size-4" /> <span className="hidden min-[360px]:inline sm:hidden">На карте</span>
           </button>
         </div>
       </div>
-    </motion.div>
+    </div>
   );
 }

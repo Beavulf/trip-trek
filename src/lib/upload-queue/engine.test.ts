@@ -598,3 +598,106 @@ describe("снимок для UI", () => {
     expect(cb.mock.calls.length).toBeLessThanOrEqual(5);
   });
 });
+
+describe("фото из карточки места и восстановление", () => {
+  const place = { userId: "alice", tripId: "rome", target: { placeId: "garden", dayId: "day-2" } };
+
+  it("офлайн и перезапуск сохраняют место, поездку, день и отпечаток без повторного выбора", async () => {
+    const first = setup();
+    first.online.value = false;
+    await first.engine.init("alice");
+    first.engine.stage({ ...place, files: [file("one.jpg"), file("two.jpg")] });
+    expect(first.engine.getSnapshot().jobs.every((j) => !j.saved && j.committed)).toBe(true);
+    await settle(150);
+    expect(first.engine.getSnapshot().jobs.every((j) => j.saved)).toBe(true);
+    expect(first.uploads).toHaveLength(0);
+    first.engine.detach("alice");
+    const next = setup({ store: first.store });
+    await next.engine.init("alice");
+    await settle(150);
+    expect(next.uploads).toHaveLength(2);
+    for (const { job } of next.uploads) {
+      expect(job).toMatchObject({ userId: "alice", tripId: "rome", dayId: "day-2", placeId: "garden", hash: job.name });
+    }
+    expect(next.store.size()).toBe(0);
+  });
+
+  it("отзыв доступа останавливает все повторы, при перезапуске видна причина", async () => {
+    const h = setup();
+    h.script.push({ kind: "permanent", message: "Нет доступа" });
+    await h.engine.init("alice");
+    h.engine.stage({ ...place, files: [file("one.jpg")] });
+    await settle(150);
+    const [job] = h.engine.getSnapshot().jobs;
+    expect(job).toMatchObject({ canRetry: false, status: "failed" });
+    h.engine.retryFailed();
+    h.engine.retry(job.id);
+    h.engine.networkRestored();
+    h.engine.resumedFromBackground();
+    await settle(1_000);
+    expect(h.uploads).toHaveLength(1);
+    const next = setup({ store: h.store });
+    expect(await next.engine.init("alice")).toEqual({ committed: 0, staged: 0 });
+    await settle(1_000);
+    expect(next.uploads).toHaveLength(0);
+    expect(next.engine.getSnapshot().jobs[0]).toMatchObject({ placeId: "garden", error: "Нет доступа", canRetry: false });
+    next.engine.stage({ ...place, tripId: "paris", files: [file("two.jpg")] });
+    await settle(150);
+    expect(next.drains).toEqual([{ done: 1, total: 1, failed: 0 }]);
+    next.engine.remove(job.id);
+    await settle();
+    expect(next.store.size()).toBe(0);
+  });
+
+  it("очередь без IndexedDB не обещает восстановление после перезапуска", async () => {
+    const h = setup({ store: { ...createMemoryStore(), persistent: false } });
+    h.online.value = false;
+    await h.engine.init("alice");
+    h.engine.stage({ ...place, files: [file("one.jpg")] });
+    await settle(150);
+    expect(h.engine.getSnapshot()).toMatchObject({ persistent: false, jobs: [{ saved: false }] });
+  });
+
+  it("запоздавшее чтение из IndexedDB не возвращает чужие фото после смены аккаунта", async () => {
+    const h = setup();
+    h.online.value = false;
+    await h.engine.init("alice");
+    h.engine.stage({ ...place, files: [file("one.jpg")] });
+    await settle();
+    const stored = await h.store.load();
+    let release!: () => void;
+    vi.spyOn(h.store, "load").mockImplementationOnce(async () => {
+      await new Promise<void>((done) => { release = done; });
+      return stored;
+    });
+    const next = setup({ store: h.store });
+    const alice = next.engine.init("alice");
+    await settle();
+    await next.engine.init("bob");
+    release();
+    await alice;
+    expect(next.engine.stage({ ...place, files: [file("two.jpg")] })).toBe("");
+    await settle(100);
+    expect(next.engine.getSnapshot().jobs).toHaveLength(0);
+    expect(next.uploads).toHaveLength(0);
+    expect(next.store.size()).toBe(1);
+  });
+
+  it("выход прерывает передачу, вход другого пользователя не возобновляет её", async () => {
+    const h = setup();
+    await h.engine.init("alice");
+    let release!: () => void;
+    h.gate.current = new Promise((resolve) => { release = resolve; });
+    h.engine.stage({ ...place, files: [file("one.jpg")] });
+    await settle(150);
+    expect(h.uploads).toHaveLength(1);
+    h.engine.detach("alice");
+    await h.engine.init("bob");
+    expect(h.uploads[0].signal.aborted).toBe(true);
+    release();
+    await settle(150);
+    expect(h.engine.getSnapshot().jobs).toHaveLength(0);
+    expect(h.uploaded).toHaveLength(0);
+    expect(h.store.size()).toBe(1);
+  });
+});

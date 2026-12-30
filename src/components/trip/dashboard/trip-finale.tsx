@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useCurrentTripId, useExpenses, useTrip } from "@/hooks/use-trip";
 import { calculateSettlements, moneyParticipants } from "@/lib/budget";
-import { isTripFinished } from "@/lib/trip-days";
+import { isOptimisticExpenseId } from "@/hooks/trip/use-expenses";
 import {
   debtClearSeenKey,
   debtHadKey,
@@ -21,14 +21,16 @@ import { TripFinishedBanner } from "./TripFinishedBanner";
 export function TripFinale() {
   const tripId = useCurrentTripId();
   const { data: trip } = useTrip();
-  const { data: expenses } = useExpenses();
+  const { data: expenses, isError, isPaused, refetch } = useExpenses();
   const [debtsClearOpen, setDebtsClearOpen] = useState(false);
   const [recapOpen, setRecapOpen] = useState(false);
   // «Итоги» поставлены в очередь после праздника: ref, чтобы эффекты не зависели от UI-состояния
   const queueBusy = useRef(false);
 
-  const ready = !!tripId && !!trip && !!expenses;
-  const finished = !!trip && isTripFinished(trip.settings.endDate, trip.trip?.status);
+  const failed = isError || isPaused;
+  const ready = !!tripId && !!trip && !!expenses && !failed && !expenses.some((e) => isOptimisticExpenseId(e.id));
+  // Родитель уже определил конец поездки, в том числе по длительности при пустом endDate.
+  const finished = trip?.trip?.status !== "completed";
   // Те же «участники денег», что в баннере и на вкладке Бюджет: долги ушедших не превращаются в «чисто»
   const people = trip ? moneyParticipants(trip.participants, trip.formerParticipants, expenses ?? []) : [];
   const settlements = trip ? calculateSettlements(expenses ?? [], people) : [];
@@ -59,19 +61,22 @@ export function TripFinale() {
     }
     const had = !!get(debtHadKey(tripId));
     if (shouldCelebrateDebts(had, true, !!get(debtClearSeenKey(tripId)))) {
-      mark(debtClearSeenKey(tripId));
-      // «Итоги» ещё не показывали? Покажем сразу после закрытия праздника.
-      // seen отмечаем сейчас: решение показать принято, повторный прогон эффекта не должен его отменить
-      queueBusy.current = shouldAutoRecap({ finished: true, hasDebts: false, hadSpending, seen: false });
-      if (queueBusy.current) mark(recapSeenKey(tripId));
-      setDebtsClearOpen(true);
-      return;
+      // Дайте Обзору открыться. Если человек уже ушёл, событие ещё не показано.
+      const t = setTimeout(() => {
+        mark(debtClearSeenKey(tripId));
+        queueBusy.current = shouldAutoRecap({ finished: true, hasDebts: false, hadSpending, seen: !!get(recapSeenKey(tripId)) });
+        if (queueBusy.current) mark(recapSeenKey(tripId));
+        setDebtsClearOpen(true);
+      }, 700);
+      return () => clearTimeout(t);
     }
     if (queueBusy.current) return; // recap ждёт закрытия праздника
     if (shouldAutoRecap({ finished: true, hasDebts: false, hadSpending, seen: !!get(recapSeenKey(tripId)) })) {
-      mark(recapSeenKey(tripId));
-      // Задержка: дать Обзору дообитать, оверлей не бьёт по открывшему приложение
-      const t = setTimeout(() => setRecapOpen(true), 1000);
+      // Сначала показываем Обзор. Метку ставим при открытии, чтобы размонтирование не погасило показ.
+      const t = setTimeout(() => {
+        mark(recapSeenKey(tripId));
+        setRecapOpen(true);
+      }, 1000);
       return () => clearTimeout(t);
     }
   }, [ready, finished, tripId, hasDebts, hadSpending]);
@@ -95,9 +100,20 @@ export function TripFinale() {
     return () => clearTimeout(t);
   }, [debtsClearOpen]);
 
+  if (!finished) return null;
+  if (failed) {
+    return (
+      <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border bg-card px-4 py-2 text-sm">
+        Не удалось проверить долги.
+        <button type="button" className="min-h-11 font-semibold text-primary" onClick={() => void refetch()}>Повторить</button>
+      </div>
+    );
+  }
+  if (!ready) return <div className="h-28 rounded-2xl shimmer" aria-busy="true" aria-label="Проверяем долги" />;
+
   return (
     <>
-      <TripFinishedBanner onShowRecap={() => setRecapOpen(true)} />
+      <TripFinishedBanner debtTotal={debtTotal} hadSpending={hadSpending} onShowRecap={() => setRecapOpen(true)} />
       <CelebrationOverlay
         open={debtsClearOpen}
         onOpenChange={(v) => {

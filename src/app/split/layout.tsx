@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { UpdateIndex } from "@/components/trip/updates/update-index";
 
 // «Сочтёмся» — отдельный раздел со своим акцентом (изумрудный вместо оранжевого поездок). Переопределение токенов
 // темы лежит в <style> этого layout: оно действует, пока раздел смонтирован, уходит вместе с ним и без вспышки
@@ -33,7 +34,7 @@ export default function SplitLayout({ children }: { children: React.ReactNode })
   return (
     <>
       <style>{THEME_CSS}</style>
-      {children}
+      <UpdateIndex scope="split">{children}</UpdateIndex>
     </>
   );
 }

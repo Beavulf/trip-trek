@@ -8,7 +8,7 @@ import { copyText } from "@/components/trip/lodging/stay-actions";
 import { ReferenceDetailSheet, ReferenceFormSheet } from "./ReferenceSheets";
 
 export function ReferenceSection({ canEdit }: { canEdit: boolean }) {
-  const { data: items, isLoading, error, refetch } = useInfo();
+  const { data: items, isLoading, isPaused, error, refetch } = useInfo();
   const [detailId, setDetailId] = useState<string | null>(null);
   const [form, setForm] = useState<{ item?: InfoItem; preset?: ReferencePreset } | null>(null);
 
@@ -16,11 +16,11 @@ export function ReferenceSection({ canEdit }: { canEdit: boolean }) {
   const groups = useMemo(() => groupReference(list), [list]);
   const detail = detailId ? list.find((i) => i.id === detailId) ?? null : null;
 
-  if (error && !items) {
+  if (error || (isPaused && !items)) {
     return (
       <div className="rounded-2xl border border-destructive/30 bg-destructive/5 p-4 text-center space-y-2">
         <AlertCircle className="size-6 mx-auto text-destructive" aria-hidden="true" />
-        <p className="text-sm">Не удалось загрузить справку</p>
+        <p className="text-sm">{isPaused ? "На устройстве пока нет копии. Откройте раздел с интернетом." : "Не удалось загрузить справку"}</p>
         <button type="button" onClick={() => refetch()} className="min-h-11 rounded-lg bg-primary px-3 text-xs text-primary-foreground">
           Обновить
         </button>
@@ -96,7 +96,7 @@ export function ReferenceSection({ canEdit }: { canEdit: boolean }) {
           onEdit={() => setForm({ item: detail })}
         />
       )}
-      {form && <ReferenceFormSheet key={form.item?.id ?? "new"} item={form.item} preset={form.preset} onClose={() => setForm(null)} />}
+      {canEdit && form && <ReferenceFormSheet key={form.item?.id ?? "new"} item={form.item} preset={form.preset} onClose={() => setForm(null)} />}
     </div>
   );
 }

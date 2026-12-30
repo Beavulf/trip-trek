@@ -1,6 +1,6 @@
 import type { Socket } from "socket.io";
 import jwt from "jsonwebtoken";
-import { getJwtSecret } from "../src/lib/api-auth";
+import { getJwtSecret, sessionIsCurrent, type SessionStamp } from "../src/lib/api-auth";
 import { db } from "../src/lib/db";
 
 // Handshake-аутентификация socket.io: тот же JWT из cookie next-auth.session-token,
@@ -15,10 +15,9 @@ export async function wsHandshakeAuth(socket: Socket, next: HandshakeNext): Prom
     if (!token) return next(new Error("unauthorized"));
     const payload = jwt.verify(decodeURIComponent(token), getJwtSecret(), {
       algorithms: ["HS256"], // задан жёстко — как в api-auth
-    }) as {
+    }) as SessionStamp & {
       id?: string;
       sub?: string;
-      iat?: number;
     };
     const userId = payload.id || payload.sub;
     if (!userId) return next(new Error("unauthorized"));
@@ -32,7 +31,7 @@ export async function wsHandshakeAuth(socket: Socket, next: HandshakeNext): Prom
       select: { passwordChangedAt: true },
     });
     if (!user) return next(new Error("unauthorized"));
-    if (user.passwordChangedAt && (payload.iat ?? 0) * 1000 < user.passwordChangedAt.getTime()) {
+    if (!sessionIsCurrent(payload, user.passwordChangedAt)) {
       return next(new Error("unauthorized"));
     }
 

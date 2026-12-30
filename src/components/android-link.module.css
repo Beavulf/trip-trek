@@ -1,0 +1,116 @@
+.box {
+  --android-ink: #146945;
+  --android-bg: #ddf5e8;
+  --android-muted: var(--muted-foreground);
+  --android-line: var(--border);
+  --android-tone: var(--secondary);
+  min-width: 0;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+:global(.dark) .box,
+.box.landing {
+  --android-ink: #76eab0;
+  --android-bg: #143b30;
+}
+
+.box.landing {
+  max-width: 385px;
+  margin-top: 20px;
+  --android-muted: var(--bone-dim);
+  --android-line: #f6ede34d;
+  --android-tone: #f6ede313;
+}
+
+.login, .unavailable { margin-top: 20px; }
+.unavailable { font-size: 14px; color: var(--muted-foreground); }
+.row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  border-radius: 16px;
+  padding: 12px 16px 12px 12px;
+  border: 1px solid var(--android-line);
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.profile .row { border: 0; padding: 14px; border-radius: 0; }
+div.row { cursor: auto; }
+.icon {
+  background: var(--android-bg);
+  color: var(--android-ink);
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 13px;
+}
+.profile .icon { width: 36px; height: 36px; border-radius: 12px; }
+.text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.text strong { display: block; font-size: 15px; font-weight: 650; line-height: 1.3; }
+.text > span { display: block; color: var(--android-muted); font-size: 12px; margin-top: 3px; font-variant-numeric: tabular-nums; }
+.symbol { display: grid; place-items: center; flex: none; width: 21px; }
+.symbol svg { width: 20px; height: 20px; }
+div.row .symbol { color: var(--android-ink); }
+.help summary {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding-block: 6px;
+  color: var(--android-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+  border-radius: 10px;
+}
+.help summary::-webkit-details-marker { display: none; }
+.help[open] summary svg { transform: rotate(180deg); }
+.profile summary { margin-top: -12px; justify-content: flex-start; padding-left: 62px; }
+.landing summary { justify-content: flex-start; padding-left: 10px; }
+.guide, .hint {
+  font-size: 14px;
+  line-height: 1.5;
+  padding: 4px 4px 14px;
+  overflow-wrap: anywhere;
+}
+.profile :is(.guide,.hint) { padding-inline: 14px; }
+.profile .hint { margin-bottom: 10px; }
+.guide p + p { margin-top: 8px; }
+.guide { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.guide > div:last-child { flex: 1 1 195px; }
+.hint input {
+  width: 100%; margin-top: 6px; min-height: 44px; padding: 6px;
+  font-size: 16px; border: 1px solid var(--android-line); border-radius: 8px;
+}
+.qr { width: 132px; text-align: center; font-size: 12px; color: var(--android-muted); }
+.qr:not(:has(svg,span)) { display: none; }
+.qr :is(svg,span) { display: block; height: 132px; margin-bottom: 6px; border-radius: 8px; }
+.again { display: inline-flex; align-items: center; min-height: 44px; text-decoration: underline; }
+.box :is(a,button,summary):focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+@media (hover: hover) {
+  :is(a,button).row:hover { background: var(--android-tone); border-color: var(--android-ink); }
+  .help summary:hover { color: inherit; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .row { transition: background-color .16s, border-color .16s; }
+  .help summary svg { transition: transform .16s; }
+}
+@media (max-width: 360px) {
+  .row, .profile .row { padding: 10px; gap: 8px; }
+  .icon { width: 36px; height: 36px; }
+  .text strong { font-size: 14px; }
+  .profile summary { padding-left: 54px; margin-top: -8px; }
+}
+@media (max-width: 767px) {
+  .qr { display: none; }
+}

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearOfflineData, fetchWithOfflineCopy, readOfflineCopy, readOfflineUser, saveOfflineCopy, saveOfflineUser } from "./offline-copy";
+import { cancelRejectedExpense, pendingExpenseCount, pendingExpenses, queueExpense, uploadExpenses } from "./budget/offline-expenses";
+import { otherSavedTrips, parseTravelPack, saveTravelPack, travelPackSource } from "./travel-pack";
+import { clearOfflineData, forgetOfflineTrip, fetchSession, fetchWithOfflineCopy, readOfflineCopy, readOfflineUser, saveOfflineCopy, saveOfflineUser } from "./offline-copy";
 
 function fakeStorage(): Storage {
   const m = new Map<string, string>();
@@ -27,6 +29,161 @@ describe("копия на устройстве", () => {
   beforeEach(() => vi.stubGlobal("localStorage", fakeStorage()));
   afterEach(() => vi.unstubAllGlobals());
 
+  const spend = {
+    tripId: "t1", paidById: "me", category: "other", description: "Поезд",
+    originalAmount: 20, originalCurrency: "EUR",
+  };
+
+  it("перед выходом считает записи всех поездок текущего аккаунта, включая отклонённые", () => {
+    saveOfflineUser({ id: "me2" });
+    expect(queueExpense({ ...spend, paidById: "me2" })).toBe(true);
+    saveOfflineUser({ id: "me" });
+    expect(queueExpense(spend)).toBe(true);
+    expect(queueExpense({ ...spend, tripId: "t2" })).toBe(true);
+    const key = Object.keys(localStorage).find(k => k.startsWith('tt_offline_expenses_["me","t1"]'))!;
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), issue: "day" }));
+    expect(pendingExpenseCount("me")).toBe(2);
+    expect(pendingExpenseCount("me2")).toBe(0);
+    forgetOfflineTrip("t2");
+    expect(pendingExpenseCount("me")).toBe(1);
+    clearOfflineData();
+    expect(pendingExpenseCount("me")).toBe(0);
+  });
+
+  it("отзыв в полном режиме удаляет и копию той же поездки в мобильном клиенте", () => {
+    localStorage.setItem("tt_offline_mobile_pack_t1", "one");
+    localStorage.setItem("tt_offline_mobile_pack_t2", "two");
+    forgetOfflineTrip("t1");
+    expect(localStorage.getItem("tt_offline_mobile_pack_t1")).toBeNull();
+    expect(localStorage.getItem("tt_offline_mobile_pack_t2")).toBe("two");
+    clearOfflineData();
+    expect(localStorage.getItem("tt_offline_mobile_pack_t2")).toBeNull();
+  });
+
+  it("трату видит только плательщик в своей поездке, выход и отзыв очищают очередь", () => {
+    saveOfflineUser({ id: "me" });
+    expect(queueExpense({ ...spend, paidById: "other" })).toBe(false);
+    expect(queueExpense({ ...spend, category: "settlement" })).toBe(false);
+    expect(queueExpense(spend)).toBe(true);
+    expect(queueExpense({ ...spend, tripId: "t2" })).toBe(true);
+    expect(pendingExpenses("me", "t1")).toHaveLength(1);
+    expect(pendingExpenses("other", "t1")).toHaveLength(0);
+    forgetOfflineTrip("t1");
+    expect(pendingExpenses("me", "t1")).toHaveLength(0);
+    expect(pendingExpenses("me", "t2")).toHaveLength(1);
+    clearOfflineData();
+    saveOfflineUser({ id: "me" });
+    expect(pendingExpenses("me", "t2")).toHaveLength(0);
+  });
+
+  it("при сбое повторы идут с тем же идентификатором и курсом", async () => {
+    saveOfflineUser({ id: "me" });
+    expect(queueExpense(spend)).toBe(true);
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url === "/api/currency") return json({ rates: { EUR: requests.length ? 1 : 2 } });
+      requests.push(String(init.body));
+      if (requests.length === 1) throw new Error("offline");
+      return json({ id: "saved", ...spend });
+    });
+    expect(await uploadExpenses("me", "t1")).toBe(0);
+    expect(pendingExpenses("me", "t1")).toHaveLength(1);
+    await Promise.all([uploadExpenses("me", "t1"), uploadExpenses("me", "t1")]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toBe(requests[1]);
+    expect(JSON.parse(requests[1]).amount).toBe(10);
+    expect(pendingExpenses("me", "t1")).toHaveLength(0);
+  });
+
+  it("отказ курсов не задерживает платежи в USD или с уже известной суммой", async () => {
+    saveOfflineUser({ id: "me" });
+    for (const data of [spend, { ...spend, originalCurrency: "CNY" }, { ...spend, originalCurrency: "USD" }, { ...spend, amount: 25 }]) {
+      expect(queueExpense(data)).toBe(true);
+    }
+    const call = vi.fn(async (url: string) => {
+      if (url === "/api/currency") throw new Error("Сбой курсов");
+      return json({ id: "saved", ...spend });
+    });
+    vi.stubGlobal("fetch", call);
+    expect(await uploadExpenses("me", "t1")).toBe(2);
+    expect(call.mock.calls.filter(([url]) => url === "/api/currency")).toHaveLength(1);
+    const left = pendingExpenses("me", "t1");
+    expect(left.map(e => e.issue)).toEqual(["rate","rate"]);
+    expect(cancelRejectedExpense("me","t1",left[0].offlineId)).toBe(false);
+  });
+
+  it("не отправляет ноль и слишком большие суммы, можно убрать только один ошибочный элемент", async () => {
+    saveOfflineUser({ id: "me" });
+    expect(queueExpense({ ...spend, amount: 1_000_001 })).toBe(false);
+    expect(queueExpense({ ...spend, originalAmount: 0.01, originalCurrency: "CNY" })).toBe(true);
+    expect(queueExpense({ ...spend, originalAmount: 1_000_000 })).toBe(true);
+    const call = vi.fn(async () => json({rates:{EUR:0.9,CNY:6.7}}));
+    vi.stubGlobal("fetch", call);
+    expect(await uploadExpenses("me", "t1")).toBe(0);
+    expect(await uploadExpenses("me", "t1")).toBe(0);
+    expect(call).toHaveBeenCalledTimes(1);
+    const left = pendingExpenses("me", "t1");
+    expect(left.map(e => e.issue)).toEqual(["amount","amount"]);
+    expect(cancelRejectedExpense("someone","t1",left[0].offlineId)).toBe(false);
+    expect(cancelRejectedExpense("me","t1",left[0].offlineId)).toBe(true);
+    expect(pendingExpenses("me","t1")).toEqual([left[1]]);
+  });
+
+  it.each(["members", "day"])("отказ сервера %s не отправляется повторно", async issue => {
+    saveOfflineUser({ id: "me" });
+    expect(queueExpense({ ...spend, amount: 25 })).toBe(true);
+    const call = vi.fn(async () => Response.json({offlineIssue:issue},{status:400}));
+    vi.stubGlobal("fetch",call);
+    await uploadExpenses("me", "t1");
+    await uploadExpenses("me", "t1");
+    expect(call).toHaveBeenCalledTimes(1);
+    const row = pendingExpenses("me","t1")[0];
+    expect(row.issue).toBe(issue);
+    expect(cancelRejectedExpense("me","t1",row.offlineId)).toBe(true);
+  });
+
+  it.each([400,401,403,409,503])("не предлагает отменить запись с непроверенным статусом %i", async status => {
+    saveOfflineUser({ id: "me" });
+    expect(queueExpense({ ...spend, amount: 25 })).toBe(true);
+    vi.stubGlobal("fetch",async () => Response.json({error:"error"},{status}));
+    await uploadExpenses("me", "t1");
+    const row = pendingExpenses("me","t1")[0];
+    expect(row.issue).toBe(status === 409 ? "conflict" : "pending");
+    expect(cancelRejectedExpense("me","t1",row.offlineId)).toBe(false);
+  });
+
+  it("во время получения курса другая вкладка успела зафиксировать сумму", async () => {
+    saveOfflineUser({ id: "me" });
+    expect(queueExpense(spend)).toBe(true);
+    const lock = vi.fn((_key: string, run: () => Promise<number>) => run());
+    vi.stubGlobal("navigator", { locks: { request: lock } });
+    const body: number[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url === "/api/currency") {
+        const key = Object.keys(localStorage).find(k => k.startsWith("tt_offline_expenses_"))!;
+        const row = JSON.parse(localStorage.getItem(key)!);
+        localStorage.setItem(key, JSON.stringify({ ...row, amount: 20.25 }));
+        return json({rates: { EUR: 0.9 }});
+      }
+      body.push(JSON.parse(String(init.body)).amount);
+      return json({ id: "ok", ...spend });
+    });
+    await Promise.all([uploadExpenses("me", "t1"), uploadExpenses("me", "t1")]);
+    expect(lock).toHaveBeenCalledTimes(1);
+    expect(body).toEqual([20.25]);
+  });
+
+  it("отзыв во время запроса не возвращает отвергнутую запись в хранилище", async () => {
+    saveOfflineUser({ id: "me" });
+    expect(queueExpense({ ...spend, amount: 25 })).toBe(true);
+    vi.stubGlobal("fetch",async () => {
+      forgetOfflineTrip("t1");
+      return Response.json({offlineIssue:"day"},{status:400});
+    });
+    await uploadExpenses("me", "t1");
+    expect(pendingExpenses("me","t1")).toHaveLength(0);
+  });
+
   it("свежий ответ сохраняется и читается без сети", async () => {
     await expect(fetchWithOfflineCopy("info", "t1", async () => json(["110"]), parse)).resolves.toEqual(["110"]);
     const load = async () => Promise.reject(new TypeError("Failed to fetch"));
@@ -43,14 +200,49 @@ describe("копия на устройстве", () => {
     await expect(fetchWithOfflineCopy("info", "t1", () => Promise.reject(new Error("сеть")), parse)).rejects.toThrow("сеть");
   });
 
-  it("ошибка сервера не подменяется копией: у человека могли забрать доступ", async () => {
+  it.each([401, 403, 404])("после %i не оставляет копий закрытой поездки", async (status) => {
     saveOfflineCopy("info", "t1", ["старое"]);
-    const denied = async (r: Response) => {
-      if (!r.ok) throw new Error("403");
-      return r.json() as Promise<string[]>;
-    };
-    await expect(fetchWithOfflineCopy("info", "t1", async () => new Response("{}", { status: 403 }), denied)).rejects.toThrow("403");
+    saveOfflineCopy("checklist", "t1", ["список"]);
+    saveOfflineCopy("info", "t2", ["другое"]);
+    await expect(fetchWithOfflineCopy("info", "t1", async () => new Response("{}", { status }), parse))
+      .rejects.toMatchObject({ status });
+    expect(readOfflineCopy("info", "t1")).toBeNull();
+    expect(readOfflineCopy("checklist", "t1")).toBeNull();
+    expect(readOfflineCopy("info", "t2")).toEqual(["другое"]);
+  });
+
+  it("при временной ошибке сохраняет копию, не выдавая её за свежую", async () => {
+    saveOfflineCopy("info", "t1", ["старое"]);
+    await expect(fetchWithOfflineCopy("info", "t1", async () => new Response("{}", {status: 503}), parse)).rejects.toThrow();
     expect(readOfflineCopy("info", "t1")).toEqual(["старое"]);
+  });
+
+  it("при сбое сети использует копию, а без копии предлагает повтор", async () => {
+    const offline = () => Promise.reject(new Error("нет сети"));
+    await expect(fetchSession(offline)).rejects.toThrow("нет сети");
+    await fetchSession(async () => json({ user: { id: "one" } }));
+    await expect(fetchSession(offline)).resolves.toEqual({ user: { id: "one" } });
+  });
+
+  it.each([() => new Response(null, { status: 503 }), () => json({}), () => new Response("<html>")])(
+    "не принимает сбой сервера за вход или выход и сохраняет справку",
+    async (response) => {
+      saveOfflineUser({ id: "one" });
+      saveOfflineCopy("info", "a", ["112"]);
+      await expect(fetchSession(async () => response())).rejects.toThrow();
+      expect(readOfflineUser()).toEqual({ id: "one" });
+      expect(readOfflineCopy("info", "a")).toEqual(["112"]);
+    },
+  );
+
+  it("при смене аккаунта и подтверждённом выходе очищает прежние данные", async () => {
+    saveOfflineUser({ id: "one" });
+    saveOfflineCopy("info", "a", ["112"]);
+    await fetchSession(async () => json({ user: { id: "two" } }));
+    expect(readOfflineCopy("info", "a")).toBeNull();
+    expect(readOfflineUser()).toEqual({ id: "two" });
+    await fetchSession(async () => json({ user: null }));
+    expect(readOfflineUser()).toBeNull();
   });
 
   it("выход стирает всё своё и не трогает чужие ключи", () => {
@@ -61,6 +253,106 @@ describe("копия на устройстве", () => {
     expect(readOfflineCopy("info", "t1")).toBeNull();
     expect(readOfflineUser()).toBeNull();
     expect(localStorage.getItem("triptrek-current-trip")).toBe("t1");
+  });
+
+  describe("копия маршрута в дорогу", () => {
+    const load = () => saveTravelPack("t1", "u1", new AbortController().signal);
+    const raw = () => travelPackSource("t1", "u1");
+    const place = { name: "Башня", address: "Набережная 12", timeOfDay: "evening", notes: "скрыто" };
+    const responses = [
+      { meta: { title: "Тур", currency: "EUR" }, days: [{ dayNumber: 4, date: "2026-04-04", city: "Рим", title: "План", places: [place, { ...place, name: "Замок", timeOfDay: "morning" }] }] },
+      [{ name: "Отель", checkIn: "2026-04-04", checkOut: "2026-04-05", address: "Мира 3", bookingRef: "скрыто", phone: "скрыто" }],
+      [{ ru: "Спасибо", cn: "Grazie", audio: "скрыто" }],
+    ];
+    const mock = (...rows: unknown[]) => vi.stubGlobal("fetch", vi.fn(async () => {
+      const row = rows.shift();
+      return row instanceof Response ? row : json(row);
+    }));
+    beforeEach(() => {
+      saveOfflineUser({ id: "u1" });
+      mock(...responses);
+    });
+
+    it("собирает все разделы, оставляет адреса, убирает бронь, заметки и контакты", async () => {
+      await load();
+      expect(raw()).not.toContain("скрыто");
+      const pack = parseTravelPack(raw(), "t1", "u1");
+      expect(pack?.days[0].dayNumber).toBe(4);
+      expect(pack?.days[0].places.map(p => p.name)).toEqual(["Замок", "Башня"]);
+      expect(pack?.currency).toBe("EUR");
+      expect(pack?.canEdit).toBe(false);
+      expect(pack?.stays[0].address).toBe("Мира 3");
+      expect(pack?.phrases[0].cn).toBe("Grazie");
+      expect(parseTravelPack(raw(), "t2", "u1")).toBeNull();
+      expect(parseTravelPack(raw(), "t1", "u2")).toBeNull();
+      expect(parseTravelPack("{", "t1", "u1")).toBeNull();
+    });
+
+    it("показывает другие поездки владельца по свежести, даже если у активной нет копии", async () => {
+      await load();
+      const source = JSON.parse(raw()!);
+      const earlier = { tripId: "t2", title: "Вена", saved: "2026-03-01T10:00:00Z" };
+      const later = { tripId: "t3", title: "Берлин", saved: "2026-03-02T10:00:00Z" };
+      for (const entry of [earlier, later]) {
+        localStorage.setItem("tt_offline_pack_" + entry.tripId, JSON.stringify({ ...source, ...entry }));
+      }
+      expect(otherSavedTrips("u1", "t1")).toEqual([later, earlier]);
+      forgetOfflineTrip("t1");
+      expect(otherSavedTrips("u1", "t1")).toEqual([later, earlier]);
+      forgetOfflineTrip("t3");
+      expect(otherSavedTrips("u1", "t1")).toEqual([earlier]);
+      clearOfflineData();
+      expect(otherSavedTrips("u1", "t1")).toEqual([]);
+    });
+
+    it("прячет чужие, переименованные и повреждённые копии, включая их заголовки", async () => {
+      await load();
+      const source = JSON.parse(raw()!);
+      localStorage.setItem("tt_offline_pack_x", raw()!);
+      localStorage.setItem("tt_offline_pack_y", JSON.stringify({ ...source, tripId: "y", userId: "u2" }));
+      localStorage.setItem("tt_offline_pack_z", JSON.stringify({ ...source, tripId: "z", days: null }));
+      expect(otherSavedTrips("u1", "t1")).toEqual([]);
+      expect(otherSavedTrips("u2", "t1")).toEqual([]);
+      saveOfflineUser({ id: "u2" });
+      expect(otherSavedTrips("u1", "x")).toEqual([]);
+      vi.stubGlobal("localStorage", undefined);
+      expect(otherSavedTrips("u2", "x")).toEqual([]);
+    });
+
+    it("сбой одного запроса, неверный ответ или нехватка памяти оставляют последнюю полную копию", async () => {
+      await load();
+      const saved = raw();
+      for (const failed of [new Response("", {status: 503}), {}, [{ name: "Отель", checkIn: "сбой" }]]) {
+        mock(responses[0], failed, responses[2]);
+        await expect(load()).rejects.toThrow();
+        expect(raw()).toEqual(saved);
+      }
+      mock(...responses);
+      vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new Error("quota"); });
+      await expect(load()).rejects.toThrow("свободное место");
+      expect(raw()).toEqual(saved);
+    });
+
+    it.each([401,403,404])("отзыв доступа %i убирает сохранённую поездку и расходы из очереди", async status => {
+      await load();
+      const key = 'tt_offline_expenses_["u1","t1"]:item-1';
+      localStorage.setItem(key, "[]");
+      mock(responses[0], responses[1], new Response(null, {status}));
+      await expect(load()).rejects.toThrow();
+      expect(raw()).toBeNull();
+      expect(localStorage.getItem(key)).toBeNull();
+    });
+
+    it("старый ответ после исключения, выхода и смены аккаунта не восстанавливает копию", async () => {
+      for (const reset of [() => forgetOfflineTrip("t1"), clearOfflineData, () => saveOfflineUser({id:"u2"})]) {
+        saveOfflineUser({ id: "u1" });
+        mock(...responses);
+        const pending = load();
+        reset();
+        await expect(pending).rejects.toThrow();
+        expect(raw()).toBeNull();
+      }
+    });
   });
 
   it("битая запись не роняет приложение", () => {

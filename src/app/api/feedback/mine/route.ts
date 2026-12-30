@@ -9,10 +9,33 @@ export async function GET(req: NextRequest) {
   const { user, response } = await requireUser(req);
   if (response) return response;
 
-  const rows = await db.feedback.findMany({
-    where: { userId: user!.id },
+  // Счётчик относится к тем же 30 обращениям, что и список. Ответ может быть
+  // непрочитанным, даже если последнюю реплику оставил сам пользователь.
+  const scope = {
+    where: { userId: user.id },
     orderBy: { lastActivityAt: "desc" },
     take: 30,
+  } as const;
+
+  if (req.nextUrl.searchParams.get("summary") === "1") {
+    const rows = await db.feedback.findMany({
+      ...scope,
+      select: {
+        userSeenAt: true,
+        messages: {
+          where: { author: "admin" },
+          orderBy: { createdAt: "desc" },
+          take: 1,
+          select: { createdAt: true },
+        },
+      },
+    });
+    const unread = rows.filter((row) => hasUnreadReply(row.messages[0]?.createdAt ?? null, row.userSeenAt)).length;
+    return NextResponse.json({ unread });
+  }
+
+  const rows = await db.feedback.findMany({
+    ...scope,
     select: {
       id: true,
       type: true,
@@ -56,6 +79,5 @@ export async function GET(req: NextRequest) {
   });
 
   const unread = items.filter((i) => i.unread).length;
-  if (req.nextUrl.searchParams.get("summary") === "1") return NextResponse.json({ unread });
   return NextResponse.json({ items, unread });
 }

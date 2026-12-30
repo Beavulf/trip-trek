@@ -16,11 +16,16 @@ describe("validateAuthForm: регистрация", () => {
   });
 
   it("имя, код, email и пароль проверяются по порядку", () => {
-    expect(validateAuthForm({ ...reg, name: "  " })).toBe("Введите имя");
-    expect(validateAuthForm({ ...reg, invite: " " })).toMatch(/инвайт-код/);
-    expect(validateAuthForm({ ...reg, email: "" })).toBe("Введите email");
-    expect(validateAuthForm({ ...reg, email: "anya@" })).toMatch(/опечатка/);
-    expect(validateAuthForm({ ...reg, password: "" })).toBe("Введите пароль");
+    expect(validateAuthForm({ ...reg, name: "  ", invite: "" })?.field).toBe("name");
+    expect(validateAuthForm({ ...reg, invite: " ", email: "" })?.field).toBe("invite");
+    expect(validateAuthForm({ ...reg, email: "" })).toEqual({ field: "email", message: "Введите email" });
+    expect(validateAuthForm({ ...reg, email: "anya@", password: "" })?.field).toBe("email");
+    expect(validateAuthForm({ ...reg, password: "" })?.field).toBe("password");
+  });
+
+  it("длина имени после trim ограничена так же, как при регистрации на сервере", () => {
+    expect(validateAuthForm({ ...reg, name: "  " + "а".repeat(80) })).toBeNull();
+    expect(validateAuthForm({ ...reg, name: "а".repeat(81) })).toMatchObject({ field: "name", message: expect.stringContaining("80") });
   });
 
   it("код не требуется, если режим выключен или неизвестен", () => {
@@ -29,9 +34,12 @@ describe("validateAuthForm: регистрация", () => {
   });
 
   it("политика пароля — та же, что на сервере", () => {
-    expect(validateAuthForm({ ...reg, password: "abc123" })).toBe("Пароль минимум 8 символов");
-    expect(validateAuthForm({ ...reg, password: "abcdefgh" })).toBe("Пароль должен содержать буквы и цифры");
-    expect(validateAuthForm({ ...reg, password: "12345678" })).toBe("Пароль должен содержать буквы и цифры");
+    for (const password of ["abc123", "abcdefgh", "12345678", "пароль12"]) {
+      expect(validateAuthForm({ ...reg, password })).toMatchObject({
+        field: "password",
+        message: expect.stringMatching(/8 .*латинскую букву и цифру/),
+      });
+    }
   });
 
   it("email с пробелами по краям допустим (сервер делает trim)", () => {
@@ -47,8 +55,8 @@ describe("validateAuthForm: вход", () => {
   });
 
   it("пустые поля дают понятную ошибку", () => {
-    expect(validateAuthForm({ ...login, email: "" })).toBe("Введите email");
-    expect(validateAuthForm({ ...login, password: "" })).toBe("Введите пароль");
+    expect(validateAuthForm({ ...login, email: "" })?.message).toBe("Введите email");
+    expect(validateAuthForm({ ...login, password: "" })?.message).toBe("Введите пароль");
   });
 });
 

@@ -25,3 +25,11 @@ docker-deploy/*
 !docker-deploy/entrypoint.sh
 *.tar
 *.zip
+download/
+mobile/android/
+mobile/ios/
+**/*.apk
+!mobile/release/TripTrek.apk
+*.p12
+*.jks
+*.keystore

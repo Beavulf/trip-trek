@@ -34,6 +34,7 @@ const STAGED_TTL_MS = 24 * 60 * 60 * 1000;
 const COMMITTED_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 interface Job extends JobMeta {
+  saved: boolean;
   file: Blob | null;
   thumb: Blob | null;
   origin: File | null;
@@ -82,12 +83,15 @@ export interface StageInput {
   files: readonly File[];
   /** Дописать кадры в существующий черновик выбора */
   batchId?: string;
+  /** Карточка места подтверждает выбор сразу, даже пока файл ещё готовится. */
+  target?: { dayId: string; placeId: string };
 }
 
 export interface PreparedInput {
   userId: string;
   tripId: string;
   dayId: string;
+  placeId?: string;
   name: string;
   prepared: Prepared;
   caption?: string | null;
@@ -102,6 +106,7 @@ export class UploadEngine {
   private readonly listeners = new Set<() => void>();
   private readonly viewCache = new Map<string, JobView>();
   private userId: string | null = null;
+  private generation = 0;
   private initPromise: Promise<{ committed: number; staged: number }> | null = null;
   private version = 0;
   private cache: { version: number; snap: QueueSnapshot } | null = null;
@@ -119,6 +124,7 @@ export class UploadEngine {
 
   constructor(private readonly deps: EngineDeps) {
     this.cfg = { ...DEFAULT_ENGINE_CONFIG, ...deps.config };
+    this.persistent = deps.store.persistent !== false;
   }
 
   // ── подписка для React (useSyncExternalStore) ─────────────────────────────
@@ -171,35 +177,57 @@ export class UploadEngine {
   init(userId: string): Promise<{ committed: number; staged: number }> {
     // Повторный вызов (StrictMode, перемонтирование оболочки) получает тот же промис
     if (this.userId === userId && this.initPromise) return this.initPromise;
-    if (this.userId && this.userId !== userId) {
-      // Смена аккаунта без перезагрузки: чужие кадры выгружаем из памяти, в хранилище они остаются
-      for (const j of [...this.jobs.values()]) this.forget(j, false);
-      this.session = { total: 0, done: 0 };
-    }
+    if (this.userId && this.userId !== userId) this.detach(this.userId);
     this.userId = userId;
-    this.initPromise = this.restore(userId);
+    this.initPromise = this.restore(userId, ++this.generation);
     return this.initPromise;
   }
 
-  private async restore(userId: string): Promise<{ committed: number; staged: number }> {
+  /** Возврат к экрану входа. Прекращаем передачу, но не удаляем сохранённые задания. */
+  detach(userId: string): void {
+    if (this.userId !== userId) return;
+    this.generation++;
+    this.userId = null;
+    this.initPromise = null;
+    if (this.wakeTimer) clearTimeout(this.wakeTimer);
+    this.wakeTimer = null;
+    for (const j of [...this.jobs.values()]) this.forget(j, false);
+    this.resolvers.clear();
+    this.session = { total: 0, done: 0 };
+    this.authPaused = false;
+    this.userPaused = false;
+    this.rateUntil = 0;
+    this.changed(true);
+  }
+
+  private async restore(userId: string, generation: number): Promise<{ committed: number; staged: number }> {
     let stored: StoredJob[] = [];
     try {
+      await this.storeChain;
       stored = await this.deps.store.load();
     } catch {
-      this.markPersistFailed();
+      if (generation === this.generation) this.markPersistFailed();
     }
+    if (generation !== this.generation) return { committed: 0, staged: 0 };
     const now = Date.now();
     for (const { meta, blobs } of stored) {
       if (meta.userId !== userId || this.jobs.has(meta.id)) continue;
       const ttl = meta.committed ? COMMITTED_TTL_MS : STAGED_TTL_MS;
-      if (now - meta.createdAt > ttl || (meta.status === "failed" && meta.permanent)) {
+      if (now - meta.createdAt > ttl) {
         this.persist(() => this.deps.store.remove(meta.id));
         continue;
       }
       // uploading после перезапуска = недоотправленный; failed «не насовсем» заслуживает новой попытки
-      const job = this.makeJob({ ...meta, status: "ready", error: null, permanent: false }, blobs);
+      const blocked = meta.permanent || (meta.committed && !meta.dayId);
+      const job = this.makeJob({
+        ...meta,
+        status: blocked ? "failed" : "ready",
+        error: blocked ? meta.error || "День не найден. Выберите фото заново." : null,
+        permanent: blocked,
+      }, blobs);
+      job.saved = this.persistent;
       this.jobs.set(job.id, job);
-      if (job.committed) this.enterPending(job);
+      if (job.committed && !blocked) this.enterPending(job);
     }
     this.changed(true);
     this.pump();
@@ -208,7 +236,8 @@ export class UploadEngine {
 
   /** Добавить кадры в черновик выбора; подготовка стартует сразу. Возвращает id пачки. */
   stage(input: StageInput): string {
-    let batchId = input.batchId ?? uid("b");
+    if (input.userId !== this.userId) return "";
+    let batchId = (!input.target && input.batchId) || uid("b");
     if (this.isBatchCommitted(batchId)) batchId = uid("b");
     const now = Date.now();
     input.files.forEach((file, i) => {
@@ -217,10 +246,11 @@ export class UploadEngine {
         batchId,
         userId: input.userId,
         tripId: input.tripId,
-        dayId: null,
+        dayId: input.target?.dayId ?? null,
+        placeId: input.target?.placeId ?? null,
         name: file.name || `photo-${i + 1}.jpg`,
-        committed: false,
-        batchSize: 1,
+        committed: !!input.target,
+        batchSize: input.target ? input.files.length : 1,
         coords: null,
         takenAt: null,
         hash: null,
@@ -232,6 +262,7 @@ export class UploadEngine {
         permanent: false,
       });
       job.origin = file;
+      if (job.committed) this.enterPending(job);
       this.jobs.set(job.id, job);
     });
     this.changed(true);
@@ -241,6 +272,7 @@ export class UploadEngine {
 
   /** Одиночный кадр из формы: уже подготовлен и подтверждён — сразу в очередь отправки. */
   addPrepared(input: PreparedInput): string {
+    if (input.userId !== this.userId) return "";
     const p = input.prepared;
     const job = this.makeJob(
       {
@@ -249,6 +281,7 @@ export class UploadEngine {
         userId: input.userId,
         tripId: input.tripId,
         dayId: input.dayId,
+        placeId: input.placeId ?? null,
         name: input.name,
         committed: true,
         batchSize: 1,
@@ -295,6 +328,7 @@ export class UploadEngine {
     this.resolvers.set(batchId, resolveDay);
     for (const j of keep) {
       j.committed = true;
+      j.saved = false;
       j.batchSize = keep.length;
       this.enterPending(j);
       if (j.status === "ready") {
@@ -334,8 +368,6 @@ export class UploadEngine {
 
   /** Повторить упавшие кадры, у которых остался блоб. */
   retryFailed(): void {
-    this.authPaused = false;
-    this.rateUntil = 0;
     for (const j of this.jobs.values()) this.revive(j);
     this.changed(true);
     this.pump();
@@ -344,7 +376,6 @@ export class UploadEngine {
   retry(id: string): void {
     const j = this.jobs.get(id);
     if (!j) return;
-    this.authPaused = false;
     this.revive(j);
     this.changed(true);
     this.pump();
@@ -379,6 +410,7 @@ export class UploadEngine {
     for (const j of this.jobs.values()) {
       if (j.status === "uploading" && j.startedAt <= hiddenAt) j.controller?.abort();
     }
+    // Транспорт сверяет владельца очереди и доступ до передачи файла.
     this.authPaused = false;
     this.kick();
     this.changed(true);
@@ -429,7 +461,7 @@ export class UploadEngine {
     job.coords = prepared.coords;
     job.takenAt = prepared.takenAt;
     job.hash = prepared.hash;
-    if (this.hasTwin(job.tripId, job.hash, job)) {
+    if (!job.placeId && this.hasTwin(job.tripId, job.hash, job)) {
       // дубль: превью оставляем для сетки, сам кадр не нужен
       job.status = "duplicate";
       job.file = null;
@@ -594,6 +626,7 @@ export class UploadEngine {
   private makeJob(meta: JobMeta, blobs?: JobBlobs): Job {
     return {
       ...meta,
+      saved: false,
       file: blobs?.file ?? null,
       thumb: blobs?.thumb ?? null,
       origin: null,
@@ -615,6 +648,7 @@ export class UploadEngine {
       userId: j.userId,
       tripId: j.tripId,
       dayId: j.dayId,
+      placeId: j.placeId ?? null,
       name: j.name,
       committed: j.committed,
       batchSize: j.batchSize,
@@ -658,7 +692,7 @@ export class UploadEngine {
   }
 
   private revive(j: Job): void {
-    if (!j.committed || j.status !== "failed" || !j.file) return;
+    if (!j.committed || j.status !== "failed" || j.permanent || !j.file || !j.dayId) return;
     j.status = "ready";
     j.error = null;
     j.permanent = false;
@@ -675,7 +709,6 @@ export class UploadEngine {
       if (j.status === "ready") j.nextAttemptAt = 0;
       else if (!j.permanent) this.revive(j);
     }
-    this.rateUntil = 0;
   }
 
   /** Убрать из очереди по воле пользователя: в полёте — прервать, прогресс — пересчитать. */
@@ -694,6 +727,7 @@ export class UploadEngine {
     job.file = null;
     job.origin = null;
     this.jobs.delete(job.id);
+    if (![...this.jobs.values()].some((j) => j.batchId === job.batchId)) this.resolvers.delete(job.batchId);
     this.viewCache.delete(job.id);
     this.deps.onJobGone?.(job.id);
     if (dropFromStore) this.persist(() => this.deps.store.remove(job.id));
@@ -704,7 +738,7 @@ export class UploadEngine {
     if (this.hasPending()) return;
     let failed = 0;
     for (const j of this.jobs.values()) {
-      if (j.committed && j.status === "failed") failed++;
+      if (j.counted && j.status === "failed") failed++;
       j.counted = false;
     }
     const summary = { done: this.session.done, failed, total: this.session.total };
@@ -717,8 +751,8 @@ export class UploadEngine {
     let committed = 0;
     let staged = 0;
     for (const j of this.jobs.values()) {
-      if (j.committed) committed++;
-      else staged++;
+      if (this.isPending(j)) committed++;
+      else if (!j.committed) staged++;
     }
     return { committed, staged };
   }
@@ -739,12 +773,20 @@ export class UploadEngine {
     if (!job.file) return;
     const meta = this.metaOf(job);
     const blobs: JobBlobs = { file: job.file, thumb: job.thumb };
-    this.persist(() => this.deps.store.save(meta, blobs));
+    this.persist(() => this.save(job, meta, blobs));
   }
 
   private persistMeta(job: Job): void {
     const meta = this.metaOf(job);
-    this.persist(() => this.deps.store.save(meta));
+    this.persist(() => this.save(job, meta));
+  }
+
+  private async save(job: Job, meta: JobMeta, blobs?: JobBlobs): Promise<void> {
+    await this.deps.store.save(meta, blobs);
+    if (job.removed || !job.file || meta.committed !== job.committed) return;
+    job.saved = this.persistent;
+    this.touch(job);
+    this.changed();
   }
 
   private markPersistFailed(): void {
@@ -789,6 +831,7 @@ export class UploadEngine {
       batchId: j.batchId,
       tripId: j.tripId,
       dayId: j.dayId,
+      placeId: j.placeId ?? null,
       name: j.name,
       status: j.status,
       committed: j.committed,
@@ -797,7 +840,8 @@ export class UploadEngine {
       takenAt: j.takenAt,
       error: j.error,
       permanent: j.permanent,
-      canRetry: !!j.file,
+      canRetry: !!j.file && !j.permanent && !!j.dayId,
+      saved: j.saved,
       rev: j.rev,
     };
     this.viewCache.set(j.id, view);

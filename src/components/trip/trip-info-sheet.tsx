@@ -1,8 +1,9 @@
 "use client";
 
+import { useDialogA11y } from "@/hooks/use-dialog-a11y";
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { motion, AnimatePresence } from "framer-motion";
+import { MobileBottomSheet } from "./mobile-bottom-sheet";
 import {
   CalendarDays,
   Check,
@@ -16,12 +17,10 @@ import {
   Users,
   Wallet,
 } from "lucide-react";
-import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { useMemberDebts } from "@/hooks/trip/use-member-debts";
 import { DebtWarning } from "./debt-warning";
 import { cn, plural } from "@/lib/utils";
-import { useBodyScrollLock } from "@/hooks/use-body-scroll-lock";
 import { useAuth } from "@/hooks/use-auth";
 import { useTrip, useCurrentTripId } from "@/hooks/use-trip";
 import { useTripStore } from "@/lib/trip-store";
@@ -62,12 +61,11 @@ export function TripInfoSheet({
   onInvite: () => void;
   onShare: () => void;
 }) {
-  useBodyScrollLock(open);
   const tripId = useCurrentTripId();
   const { data: trip, refetch } = useTrip();
   const qc = useQueryClient();
   const { data: session } = useAuth();
-  const { setTripSwitcherOpen } = useTripStore();
+  const setTripSwitcherOpen = useTripStore((s) => s.setTripSwitcherOpen);
   const [copied, setCopied] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [editTitle, setEditTitle] = useState(false);
@@ -95,7 +93,10 @@ export function TripInfoSheet({
     onError: (e: Error) => toast.error(e.message),
   });
 
-  if (!open || typeof document === "undefined") return null;
+  const panel = useDialogA11y(open, () => {
+    if (editTitle) setEditTitle(false);
+    else if (!confirmLeave) onOpenChange(false);
+  });
 
   const me = session?.user as { id?: string } | undefined;
   const myMember = trip?.participants.find((p) => p.id === me?.id);
@@ -132,39 +133,10 @@ export function TripInfoSheet({
   };
 
 
-  return createPortal(
-    <AnimatePresence>
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        onClick={() => onOpenChange(false)}
-        className="fixed inset-0 z-[200] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
-      >
-        <motion.div
-          initial={{ y: "100%", opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          exit={{ y: "100%", opacity: 0 }}
-          transition={{ type: "spring", stiffness: 320, damping: 32 }}
-          onClick={(e) => e.stopPropagation()}
-          className="bg-card w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl overflow-y-auto overscroll-contain max-h-[92dvh]"
-        >
-          <div className="sm:hidden flex justify-center pt-2.5 pb-1">
-            <div className="w-10 h-1 rounded-full bg-muted-foreground/30" />
-          </div>
-
-          <div className="sticky top-0 bg-card/95 backdrop-blur px-4 py-3 border-b border-border flex items-center justify-between z-10">
-            <h2 className="font-bold text-base">О поездке</h2>
-            <button
-              type="button"
-              onClick={() => onOpenChange(false)}
-              className="size-11 rounded-full hover:bg-accent grid place-items-center"
-              aria-label="Закрыть"
-            >
-              <X className="size-4" />
-            </button>
-          </div>
-
+  return (
+    <>
+      <MobileBottomSheet open={open} onOpenChange={onOpenChange} panelRef={panel}
+        title="О поездке" zIndexClass="z-[200]" contentClassName="p-0 sm:p-0">
           {!tripId || !trip ? (
             <div className="p-6 space-y-3 text-center">
               <p className="text-sm font-medium">{!tripId ? "Нет активной поездки" : "Загружаем…"}</p>
@@ -198,7 +170,7 @@ export function TripInfoSheet({
                         value={titleDraft}
                         onChange={(e) => setTitleDraft(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter" && titleDraft.trim()) rename.mutate(titleDraft);
+                          if (e.key === "Enter" && !e.nativeEvent.isComposing && !rename.isPending && titleDraft.trim() && titleDraft.trim() !== t?.title) rename.mutate(titleDraft.trim());
                           if (e.key === "Escape") setEditTitle(false);
                         }}
                         maxLength={120}
@@ -208,7 +180,7 @@ export function TripInfoSheet({
                       />
                       <button
                         type="button"
-                        onClick={() => titleDraft.trim() && rename.mutate(titleDraft)}
+                        onClick={() => titleDraft.trim() && rename.mutate(titleDraft.trim())}
                         disabled={rename.isPending || !titleDraft.trim() || titleDraft.trim() === (t?.title || "")}
                         aria-label="Сохранить название"
                         className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground transition-transform active:scale-95 disabled:opacity-50"
@@ -226,7 +198,7 @@ export function TripInfoSheet({
                     </div>
                   ) : (
                     <div className="flex items-center gap-1">
-                      <div className="min-w-0 truncate font-bold text-base leading-tight">{t?.title}</div>
+                      <div className="min-w-0 [overflow-wrap:anywhere] font-bold text-base leading-snug">{t?.title}</div>
                       {isOwner && (
                         <button
                           type="button"
@@ -399,7 +371,7 @@ export function TripInfoSheet({
               </div>
             </div>
           )}
-        </motion.div>
+      </MobileBottomSheet>
 
         {/* Подтверждение выхода */}
         <LeaveDialog
@@ -413,9 +385,7 @@ export function TripInfoSheet({
             void refetch();
           }}
         />
-      </motion.div>
-    </AnimatePresence>,
-    document.body
+    </>
   );
 }
 

@@ -1,6 +1,5 @@
 "use client";
 
-import { motion } from "framer-motion";
 import { ArrowRight, Plane, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { getTripId } from "@/hooks/use-trip";
@@ -33,10 +32,7 @@ export function TripsList({ profile, onOpenTrip, onCreateTrip }: TripsListProps)
   // Открытая поездка одна на весь список — читаем один раз, а не на каждой строке
   const currentTripId = typeof window !== "undefined" ? getTripId() : "";
   return (
-    <motion.section
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.15 }}
+    <section
       className="rounded-2xl bg-card border border-border overflow-hidden"
     >
       <div className="px-4 py-3 border-b border-border flex items-center gap-2">
@@ -120,6 +116,6 @@ export function TripsList({ profile, onOpenTrip, onCreateTrip }: TripsListProps)
           })
         )}
       </div>
-    </motion.section>
+    </section>
   );
 }

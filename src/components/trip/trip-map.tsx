@@ -6,11 +6,13 @@ import { useLodgings, useRoute, useTrip, useCurrentTripId } from "@/hooks/use-tr
 import { useAuth } from "@/hooks/use-auth";
 import { usePhotosGeo } from "@/hooks/trip/use-photos";
 import { useTripStore } from "@/lib/trip-store";
-import { CATEGORY_META, type Place, type Day, type Photo } from "@/lib/types";
+import { CATEGORY_META, type Day, type Place, type Photo } from "@/lib/types";
 import { Marker, CircleMarker } from "react-leaflet";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  ArrowLeft,
   CheckCircle2,
+  Footprints,
   ChevronDown,
   ChevronUp,
   Layers,
@@ -44,14 +46,21 @@ import { resolveCityCoords, decodeCustomKey } from "@/lib/city-coords";
 import { peekMapFocus, ackMapFocus, subscribeMapFocus } from "@/lib/map-bus";
 import { RouteThreads } from "./map/route-threads";
 import { MapCanvas, type MapCanvasHandle } from "./map/canvas";
-import { makeIcon, makeLocateIcon } from "./map/icons";
+import { makeIcon, makeLocateIcon, makeWalkIcon } from "./map/icons";
 import { PhotoPins } from "./map/photo-pins";
 import { EmptyHero } from "./empty-hero";
+import { useBackDismiss } from "@/hooks/use-back-dismiss";
+import { useBodyScrollLock } from "@/hooks/use-body-scroll-lock";
+import { dayForMap } from "@/lib/map-location";
+import { WalkControls } from "./map/walk-controls";
+import { flatRoutePlaces } from "@/lib/route-threads";
+import { walkStart } from "@/lib/day-walk";
+import { useMapTiles } from "./map/use-map-tiles";
 
 export default function TripMap({ active = true }: { active?: boolean }) {
   const tripId = useCurrentTripId();
   // Модель чтения маршрута: дни+места+мета одним запросом (вместо useDays + useTrip)
-  const { data: route, isLoading, isError, refetch } = useRoute();
+  const { data: route, isLoading, isError, isPaused, error, refetch } = useRoute();
   const days = route?.days;
   const { data: geoPhotos } = usePhotosGeo();
   const {
@@ -62,12 +71,28 @@ export default function TripMap({ active = true }: { active?: boolean }) {
     activeCount: activeFilterCount,
   } = useMapFilters();
   const mapCityFilter = filters.cityFilter;
-  const { setTripSwitcherOpen, setActiveTab } = useTripStore();
-  const { data: tripInfo } = useTrip();
+  const setTripSwitcherOpen = useTripStore((s) => s.setTripSwitcherOpen);
+  const setActiveTab = useTripStore((s) => s.setActiveTab);
+  const selectedDay = useTripStore((s) => s.selectedDay);
+  // При возврате к плану ?day имеет приоритет над стором. Синхронизируем
+  // и клик на обычном маркере, и прогулку, и переход из списка мест.
+  const setSelectedDay = useCallback((day: number) => {
+    useTripStore.getState().setSelectedDay(day);
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("day") === String(day)) return;
+    url.searchParams.set("day", String(day));
+    window.history.replaceState(window.history.state, "", url);
+  }, []);
+  const summary = useTrip();
   const { data: session } = useAuth();
   const { data: lodgings } = useLodgings();
   // Зритель смотрит карту, а добавлять места может только редактор
-  const canEdit = tripInfo?.participants.find((p) => p.id === (session?.user as { id?: string } | undefined)?.id)?.role !== "viewer";
+  const role = summary.data?.participants.find((p) => p.id === session?.user?.id)?.role;
+  const denied = [error, summary.error].some((e) => e && "status" in e && [401, 403, 404].includes(Number(e.status)));
+  const stale = isError || isPaused || summary.isError || summary.isPaused;
+  const canEdit = !stale && (role === "owner" || role === "member");
+  const currentDay = days?.find((day) => day.dayNumber === selectedDay);
+  const retry = () => { void refetch(); void summary.refetch(); };
 
   const [addMode, setAddMode] = useState(false);
   const [addData, setAddData] = useState<AddPlaceData | null>(null);
@@ -77,6 +102,12 @@ export default function TripMap({ active = true }: { active?: boolean }) {
   const [autoTheme, setAutoTheme] = useState(true);
   const [manualLayer, setManualLayer] = useState<MapLayerKey>("voyager");
   const [railCollapsed, setRailCollapsed] = useState(false);
+  // Идентификаторы переживают обновление порядка и отметки от других участников.
+  const [walking, setWalking] = useState<{ dayId: string; placeId: string } | null>(null);
+  const walkDays = useMemo(() => (days ?? []).filter(d => d.places.length > 0), [days]);
+  const walkDay = walking ? walkDays.find(d => d.id === walking.dayId && d.dayNumber === selectedDay) : undefined;
+  const walkPlaces = useMemo(() => walkDay ? flatRoutePlaces([walkDay]) : [], [walkDay]);
+  const walkIndex = Math.max(0, walkPlaces.findIndex(p => p.id === walking?.placeId));
   const [selectedPlace, setSelectedPlace] = useState<Place | null>(null);
   const [fullscreenPhoto, setFullscreenPhoto] = useState<Photo | null>(null);
   const [myLoc, setMyLoc] = useState<{ lat: number; lng: number } | null>(null);
@@ -84,41 +115,9 @@ export default function TripMap({ active = true }: { active?: boolean }) {
   const [fullscreen, setFullscreen] = useState(false);
   const { resolvedTheme } = useTheme();
   const canvasRef = useRef<MapCanvasHandle>(null);
-  // Колесо мыши зумит только на десктопе (на мобильном колесо нет, а страница не должна скроллиться «в карту»)
-  const [isDesktop, setIsDesktop] = useState(false);
-  useEffect(() => {
-    const mq = window.matchMedia("(min-width: 641px)");
-    const onChange = () => setIsDesktop(mq.matches);
-    onChange();
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, []);
-
-  // Автоматический выбор слоя по теме
-  const tileLayer: MapLayerKey = autoTheme
-    ? resolvedTheme === "dark" ? "dark" : "voyager"
-    : manualLayer;
-
-  // Фолбэк подложки: OSM-тайлы (voyager) из Китая рвутся целыми экранами
-  // (ретро-кейс 2026-10 — «карта иногда не грузилась»). Скользящее окно
-  // ошибок; срабатывает только на автоматическом слое — если юзер выбрал
-  // слой руками, его выбор неприкосновенен. ArcGIS-слои из Китая доступны.
-  const tileErrorsRef = useRef<number[]>([]);
-  const handleTileError = () => {
-    if (!autoTheme || tileLayer !== "voyager") return;
-    const now = Date.now();
-    const recent = tileErrorsRef.current.filter((t) => now - t < 20_000);
-    recent.push(now);
-    tileErrorsRef.current = recent;
-    if (recent.length >= 6) {
-      tileErrorsRef.current = [];
-      setAutoTheme(false);
-      setManualLayer("light");
-      toast.info("Подложка карты не отвечает — включили запасную", {
-        description: "Вернуть прежнюю можно кнопкой слоёв на карте",
-      });
-    }
-  };
+  const preferred = autoTheme ? resolvedTheme === "dark" ? "dark" : "voyager" : manualLayer;
+  const tiles = useMapTiles(preferred, autoTheme);
+  const tileLayer = tiles.layer;
 
   const allPlaces = useMemo(
     () => buildRoutePlaces(days ?? []),
@@ -126,12 +125,13 @@ export default function TripMap({ active = true }: { active?: boolean }) {
   );
 
   const filtered = useMemo(() => {
+    if (walkDay) return walkPlaces.map(place => ({ day: walkDay, place }));
     let res = allPlaces;
     if (filters.cityFilter) res = res.filter((x) => x.day.cityKey === filters.cityFilter);
     if (filters.onlyUnvisited) res = res.filter((x) => x.place.status !== "visited");
     if (filters.onlyChill) res = res.filter((x) => isChillCategory(x.place.category));
     return res;
-  }, [allPlaces, filters]);
+  }, [allPlaces, filters, walkDay, walkPlaces]);
 
   const cities = useMemo(
     () => buildRouteCities(days ?? [], allPlaces),
@@ -183,22 +183,17 @@ export default function TripMap({ active = true }: { active?: boolean }) {
 
   // Стартовый вид: подгоняем под весь маршрут, как только пришли дни
   // (первый рендер компонента происходит ещё на спиннере загрузки).
-  // Без cleanup у таймаута: повторный рендер (новая identity mountPts)
-  // не должен отменять уже запланированный полёт.
   const fittedOnce = useRef(false);
-  const mountPts = mapCityFilter
-    ? []
-    : allPlaces.map((x) => ({ lat: x.place.lat, lng: x.place.lng }));
   useEffect(() => {
-    if (fittedOnce.current || mountPts.length === 0) return;
+    if (!canvasRef.current || fittedOnce.current || mapCityFilter || !allPlaces.length) return;
     fittedOnce.current = true;
-    canvasRef.current?.fitPoints(mountPts, { padding: [40, 40] });
-  }, [mountPts]);
+    canvasRef.current.fitPoints(allPlaces.map(({ place }) => place));
+  }, [allPlaces, mapCityFilter]);
 
   // Смена города — подгоняем вид на его места
   const lastCity = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    if (lastCity.current === mapCityFilter) return;
+    if (!canvasRef.current || lastCity.current === mapCityFilter) return;
     lastCity.current = mapCityFilter;
     if (!mapCityFilter || !cityFocus) return;
     if (cityFocus.pts.length === 0) {
@@ -208,38 +203,55 @@ export default function TripMap({ active = true }: { active?: boolean }) {
     canvasRef.current?.flyToPoints(cityFocus.pts, 13);
   }, [mapCityFilter, cityFocus]);
 
-  // Фокус из других вкладок (галерея, лента, диалог места) — шина map-bus.
-  // Цель ждёт в шине до монтирования карты и потребляется ровно один раз (ack сразу,
-  // полёт планирует flyWhenReady). Задержка 450 — позже mount-fitBounds (300, мгновенный):
-  // фокусный полёт приходит последним и оставляет вид на цели.
-  // Цель может прийти раньше канваса (спиннер) — доставку повторяем, пока не ack
+  // Шина хранит последнее назначение, пока карта скрыта или загружается.
+  // При обычном возврате полёта нет, сохраняются положение и масштаб.
+  // ackMapFocus снимает цель один раз. Повторный выбор того же дня после
+  // ручного перемещения карты снова должен показать его метки.
   useEffect(() => {
+    if (!active || !days || denied) return;
     const deliver = () => {
-      // Карта живёт между вкладками (display:none) — опрос не должен тикать,
-      // когда страница не видна; вернувшись, первый же тик разберёт очередь
       if (document.hidden) return;
       const req = peekMapFocus();
-      if (!req) return;
       const canvas = canvasRef.current;
-      if (!canvas) return;
+      if (!req || !canvas) return;
       ackMapFocus(req);
-      // Если передано место — ведём себя как тап по маркеру: перелёт + карточка
-      const targetPlace = req.placeId
-        ? allPlaces.find((x) => x.place.id === req.placeId)?.place
-        : undefined;
-      if (targetPlace) setSelectedPlace(targetPlace);
-      canvas.focusOn(
-        targetPlace ? { lat: targetPlace.lat, lng: targetPlace.lng } : { lat: req.lat, lng: req.lng },
-        targetPlace ? { zoomBoost: 15, duration: 0.7 } : { zoomBoost: 16, duration: 1 }
-      );
+      if (req.tripId && req.tripId !== tripId) return;
+      if (req.dayId) {
+        const day = days.find((d) => d.id === req.dayId);
+        if (!day) return;
+        setSelectedDay(day.dayNumber);
+        setSelectedPlace(null);
+        if (req.walk && day.places.length) {
+          const points = flatRoutePlaces([day]);
+          const place = points[walkStart(points)];
+          setWalking({ dayId: day.id, placeId: place.id });
+          setAddMode(false);
+          canvas.fitPoints(day.places);
+          return;
+        }
+        setWalking(null);
+        if (filters.onlyPhotos || filters.onlyChill || filters.onlyUnvisited ||
+            (mapCityFilter && mapCityFilter !== day.cityKey)) resetFilters();
+        if (day.places.length) canvas.fitPoints(day.places);
+        else canvas.focusOn(req, { zoomBoost: 12 });
+        return;
+      }
+      setWalking(null);
+      const target = req.placeId && allPlaces.find(({ place }) => place.id === req.placeId);
+      if (target) {
+        if (walkDay || filters.onlyPhotos || !filtered.some(({ place }) => place.id === target.place.id)) resetFilters();
+        setSelectedPlace(target.place);
+        setSelectedDay(target.day.dayNumber);
+      }
+      canvas.focusOn(target ? target.place : req, { zoomBoost: target ? 15 : 16, duration: 0.6 });
     };
     const unsub = subscribeMapFocus(deliver);
-    const iv = setInterval(deliver, 300);
+    document.addEventListener("visibilitychange", deliver);
     return () => {
       unsub();
-      clearInterval(iv);
+      document.removeEventListener("visibilitychange", deliver);
     };
-  }, [allPlaces]);
+  }, [active, days, denied, tripId, allPlaces, filtered, filters, mapCityFilter, resetFilters, setSelectedDay, walkDay]);
 
   // Фото-метки — самая дорогая часть монтирования (каждая — маркер с <img>,
   // их может быть сотни). На первое открытие вкладки откладываем их до простоя:
@@ -256,23 +268,30 @@ export default function TripMap({ active = true }: { active?: boolean }) {
     return () => clearTimeout(t);
   }, [photosReady]);
 
+  const full = active && fullscreen && !denied && !!days?.length;
+  useBackDismiss(full, () => setFullscreen(false));
+  useBackDismiss(active && !!fullscreenPhoto && !denied, () => setFullscreenPhoto(null));
+  useBodyScrollLock(full);
   // Шапку и FAB прячем классом на body: обёртка вкладки от framer-motion
   // создаёт stacking context, внутри которого любой z-index ниже шапки.
   useEffect(() => {
-    if (!fullscreen) return;
+    if (!full) return;
     document.body.classList.add("map-fs");
     return () => document.body.classList.remove("map-fs");
-  }, [fullscreen]);
+  }, [full]);
 
-  // Esc сворачивает полноэкранную карту
   useEffect(() => {
-    if (!fullscreen) return;
+    if (!active || (!full && !fullscreenPhoto && !addMode && !walkDay)) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFullscreen(false);
+      if (e.key !== "Escape" || layersOpen || filtersOpen || selectedPlace || addOpen) return;
+      if (fullscreenPhoto) setFullscreenPhoto(null);
+      else if (addMode) setAddMode(false);
+      else if (full) setFullscreen(false);
+      else setWalking(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [fullscreen]);
+  }, [active, full, fullscreenPhoto, layersOpen, filtersOpen, selectedPlace, addOpen, addMode, walkDay]);
 
   // Пустые состояния
   if (!tripId) {
@@ -287,14 +306,14 @@ export default function TripMap({ active = true }: { active?: boolean }) {
     );
   }
 
-  if (isError) {
+  if (denied || ((isError || isPaused) && !route)) {
     return (
       <div className="py-16 text-center text-muted-foreground space-y-2">
         <div className="text-3xl">🤔</div>
-        <p className="text-sm font-medium">Не удалось загрузить карту</p>
+        <p className="text-sm font-medium">{denied ? "Нет доступа к карте поездки" : "Не удалось загрузить карту"}</p>
         <button
           type="button"
-          onClick={() => refetch()}
+          onClick={retry}
           className="mt-2 text-xs px-3 py-2 rounded-lg bg-primary text-primary-foreground min-h-11"
         >
           Обновить
@@ -319,8 +338,25 @@ export default function TripMap({ active = true }: { active?: boolean }) {
 
   // ---- Действия ----
 
+  const walkTo = (place: Place) => {
+    setWalking({ dayId: place.dayId, placeId: place.id });
+    canvasRef.current?.focusOn(place, { zoomBoost: 15, duration: 0.35 });
+  };
+
+  const walkThrough = (day: Day) => {
+    const places = flatRoutePlaces([day]);
+    if (!places.length) return;
+    setWalking({ dayId: day.id, placeId: places[walkStart(places)].id });
+    setSelectedDay(day.dayNumber);
+    canvasRef.current?.fitPoints(places);
+  };
+
+  const walkTarget = walkDays.find(day => day.dayNumber === (selectedDay ?? route?.meta.currentDayNumber)) ?? walkDays[0];
   const openPlace = (place: Place) => {
+    if (walkDay) setWalking({ dayId: place.dayId, placeId: place.id });
     setSelectedPlace(place);
+    const day = days?.find((d) => d.id === place.dayId);
+    if (day) setSelectedDay(day.dayNumber);
     canvasRef.current?.focusOn({ lat: place.lat, lng: place.lng }, { zoomBoost: 15, duration: 0.7 });
   };
 
@@ -329,8 +365,10 @@ export default function TripMap({ active = true }: { active?: boolean }) {
 
   // «Показать весь маршрут» — вся поездка целиком, независимо от фильтров
   const fitAll = () => {
+    setWalking(null);
     const pts = [
       ...allPlaces.map((x) => ({ lat: x.place.lat, lng: x.place.lng })),
+      ...lodgingPins.map((l) => ({ lat: l.lat!, lng: l.lng! })),
       ...(filters.showPhotos && geoPhotos
         ? geoPhotos.filter((p) => p.lat != null && p.lng != null).map((p) => ({ lat: p.lat!, lng: p.lng! }))
         : []),
@@ -338,6 +376,9 @@ export default function TripMap({ active = true }: { active?: boolean }) {
     if (pts.length === 0) {
       toast.info("На карте пока нет меток");
       return;
+    }
+    if (filters.cityFilter || filters.onlyUnvisited || filters.onlyChill || filters.onlyPhotos) {
+      patchFilters({ cityFilter: null, onlyUnvisited: false, onlyChill: false, onlyPhotos: false });
     }
     canvasRef.current?.fitPoints(pts);
   };
@@ -374,18 +415,18 @@ export default function TripMap({ active = true }: { active?: boolean }) {
   const confirmAdd = () => {
     const c = canvasRef.current?.getCenter();
     if (!c) return;
-    const dayForPlace = mapCityFilter
-      ? days?.find((d) => d.cityKey === mapCityFilter)?.id
-      : undefined;
-    setAddData({ lat: c.lat, lng: c.lng, dayId: dayForPlace });
+    if (!canEdit) return;
+    const day = dayForMap(days ?? [], selectedDay, mapCityFilter);
+    const approximate = tiles.failed || (!allPlaces.length && Math.abs(c.lat - 20) < 0.0001 && Math.abs(c.lng) < 0.0001);
+    setAddData({ ...c, dayId: day?.id, approximate });
     setAddOpen(true);
     setAddMode(false);
   };
 
-  const visiblePlaces = filters.onlyPhotos ? [] : filtered;
+  const visiblePlaces = !walkDay && filters.onlyPhotos ? [] : filtered;
   // Метки фото рисует PhotoPins: кластеры по экранной сетке и только то, что в кадре
   // (раньше — по <Marker> на каждое из до 1000 геофото, все сразу)
-  const showPhotoPins = filters.showPhotos && photosReady && !!geoPhotos?.length;
+  const showPhotoPins = !walkDay && filters.showPhotos && photosReady && !!geoPhotos?.length;
 
   return (
     // Без animate-fade-up на корне: его animation-fill:both оставляет
@@ -398,38 +439,40 @@ export default function TripMap({ active = true }: { active?: boolean }) {
           fullscreen
             ? "fixed inset-0 z-[130] rounded-none border-0 bg-background"
             : cn(
-                "relative rounded-3xl border shadow-lg h-[calc(100dvh-16.5rem)] min-h-[420px] sm:h-[calc(100dvh-14rem)] sm:max-h-[720px]",
+                "relative rounded-3xl border shadow-lg h-[calc(100dvh-16.5rem)] min-h-[448px] sm:min-h-[550px] sm:h-[calc(100dvh-14rem)] sm:max-h-[720px]",
                 addMode ? "border-primary ring-2 ring-primary/40" : "border-border"
               )
         )}
       >
         <MapCanvas
           ref={canvasRef}
-          layer={tileLayer}
+          tiles={tiles}
           center={initialCenter}
           zoom={mapCityFilter ? 12 : 8}
-          fullscreen={fullscreen}
+          fullscreen={full}
           active={active}
-          onTileError={handleTileError}
         >
           {/* Нити маршрута по дням */}
-          {!filters.onlyPhotos && (
+          {(walkDay || !filters.onlyPhotos) && (
             <RouteThreads places={filtered} currentDayNumber={route?.meta.currentDayNumber} />
           )}
 
           {/* Места */}
-          {visiblePlaces.map(({ place }) => (
+          {visiblePlaces.map(({ place }, index) => (
             <Marker
               key={place.id}
               position={[place.lat, place.lng]}
-              icon={makeIcon(place.category, place.status, CATEGORY_META[place.category]?.emoji ?? "📍")}
-              zIndexOffset={place.status === "current" ? 1000 : 0}
+              icon={walkDay
+                ? makeWalkIcon(index, index === walkIndex, place.status === "visited")
+                : makeIcon(place.category, place.status, CATEGORY_META[place.category]?.emoji ?? "📍")}
+              title={walkDay ? `${index + 1}. ${place.name}` : place.name}
+              zIndexOffset={place.id === walkPlaces[walkIndex]?.id ? 1200 : place.status === "current" ? 1000 : 0}
               eventHandlers={{ click: () => openPlace(place) }}
             />
           ))}
 
           {/* Жильё с точкой на карте. Перенесённые из маршрута отели уже стоят метками мест */}
-          {!filters.onlyPhotos &&
+          {!walkDay && !filters.onlyPhotos &&
             lodgingPins.map((l) => (
               <Marker
                 key={`lodging-${l.id}`}
@@ -456,25 +499,33 @@ export default function TripMap({ active = true }: { active?: boolean }) {
           {showPhotoPins && <PhotoPins photos={geoPhotos!} onOpenFullscreen={setFullscreenPhoto} />}
         </MapCanvas>
 
+        {walkDay && (
+          <WalkControls days={walkDays} day={walkDay} places={walkPlaces} index={walkIndex} fullscreen={fullscreen}
+            onDay={walkThrough} onPlace={walkTo} onDetails={openPlace} onExit={() => {
+              setWalking(null);
+              canvasRef.current?.fitPoints(mapCityFilter && cityFocus?.pts.length ? cityFocus.pts : allPlaces.map(x => x.place));
+            }} />
+        )}
+
         {/* Верхняя плавающая строка: города + фильтры */}
-        {!addMode && (
+        {!addMode && !walkDay && (
           <div className="absolute top-2 inset-x-2 z-[600] flex items-start gap-1.5 pointer-events-none">
             <div className="chip-rail no-scrollbar flex-1 min-w-0 py-0.5 pointer-events-auto">
-              <CityChip active={mapCityFilter === null} onClick={() => pickCity(null)}>
+              {(cities.length > 1 || (mapCityFilter && cities[0]?.cityKey !== mapCityFilter)) && <CityChip active={mapCityFilter === null} onClick={fitAll}>
                 Весь маршрут
-              </CityChip>
+              </CityChip>}
               {cities.map((c) => (
                 <CityChip
                   key={c.cityKey}
-                  active={mapCityFilter === c.cityKey}
+                  active={mapCityFilter === c.cityKey || (!mapCityFilter && cities.length === 1)}
                   accent={c.accentColor}
-                  onClick={() => pickCity(c.cityKey)}
+                  onClick={() => cities.length === 1 ? fitAll() : pickCity(c.cityKey)}
                 >
                   {c.city}
                   <span
                     className={cn(
-                      "text-[10px] font-bold ml-0.5",
-                      mapCityFilter === c.cityKey ? "text-white/70" : "text-muted-foreground"
+                      "ml-1.5 min-w-5 rounded-full px-1 text-[11px] leading-5 font-semibold tabular-nums",
+                      mapCityFilter === c.cityKey || (!mapCityFilter && cities.length === 1) ? "bg-white/15 text-white" : "bg-muted text-muted-foreground"
                     )}
                   >
                     {c.count}
@@ -490,6 +541,15 @@ export default function TripMap({ active = true }: { active?: boolean }) {
             >
               <SlidersHorizontal className="size-4.5" />
             </MapFab>
+          </div>
+        )}
+
+        {(tiles.failed || stale) && (
+          <div role="status" className={cn("absolute left-2 right-16 z-[602] flex max-w-sm items-center justify-between gap-2 rounded-xl border bg-card px-3 text-xs shadow", addMode ? "top-2" : "top-[3.75rem]")}>
+            <p className="py-2">{stale ? "Данные не обновились. Изменения временно недоступны." :
+              walkDay ? "Карта не загрузилась. Листайте места стрелками." :
+              "Карта не загрузилась. Список мест и поиск по адресу доступны."}</p>
+            <button type="button" className="min-h-11 shrink-0 font-semibold text-primary" onClick={stale ? retry : tiles.retry}>Повторить</button>
           </div>
         )}
 
@@ -514,10 +574,10 @@ export default function TripMap({ active = true }: { active?: boolean }) {
             >
               {fullscreen ? <Minimize2 className="size-4.5" /> : <Maximize2 className="size-4.5" />}
             </MapFab>
-            <MapFab label="Показать весь маршрут" onClick={fitAll}>
+            {!walkDay && <MapFab label="Показать весь маршрут" onClick={fitAll}>
               <Scan className="size-4.5" />
-            </MapFab>
-            {canEdit && (
+            </MapFab>}
+            {canEdit && !walkDay && (
               <MapFab label="Добавить место" onClick={startAddMode} primary>
                 <Plus className="size-5" strokeWidth={2.5} />
               </MapFab>
@@ -537,9 +597,9 @@ export default function TripMap({ active = true }: { active?: boolean }) {
             </div>
             {/* Без backdrop-blur поверх карты: на телефонах пересчёт блюра
                 движущейся подложки каждый кадр — главный источник лагов drag */}
-            <div className="absolute top-[3.75rem] left-1/2 -translate-x-1/2 z-[600] bg-card/90 text-foreground text-xs font-medium px-3 py-2 rounded-full shadow-lg border border-border whitespace-nowrap">
+            {!tiles.failed && <div className="absolute top-[3.75rem] left-1/2 -translate-x-1/2 z-[600] bg-card/90 text-foreground text-xs font-medium px-3 py-2 rounded-full shadow-lg border border-border whitespace-nowrap">
               Перетащите карту — точка в прицеле
-            </div>
+            </div>}
             <div className="absolute bottom-3 inset-x-3 z-[650] flex gap-2">
               <button
                 type="button"
@@ -550,29 +610,37 @@ export default function TripMap({ active = true }: { active?: boolean }) {
               </button>
               <button
                 type="button"
+                disabled={!canEdit}
                 onClick={confirmAdd}
                 className="flex-1 min-h-12 rounded-xl bg-primary text-primary-foreground text-sm font-semibold flex items-center justify-center gap-2 shadow-lg active:scale-[0.98] transition-transform"
               >
                 <Plus className="size-4" strokeWidth={3} />
-                Добавить здесь
+                {tiles.failed ? "Указать адрес" : "Добавить здесь"}
               </button>
             </div>
           </>
         )}
 
         {/* Рельса мест внизу */}
-        {!addMode && (
+        {!addMode && !walkDay && (
           <div className="absolute bottom-2 left-2 right-2 z-[600] rounded-2xl bg-card/90 border border-border shadow-lg overflow-hidden">
+            <div className="flex items-center">
+            {walkTarget && !filters.onlyPhotos && !fullscreen && (
+              <button type="button" onClick={() => walkThrough(walkTarget)}
+                className="min-h-11 inline-flex items-center gap-1 pl-3 pr-1 text-xs font-semibold text-primary shrink-0">
+                <Footprints className="size-4" aria-hidden />Прогулка · день {walkTarget.dayNumber}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setRailCollapsed((v) => !v)}
               aria-expanded={!railCollapsed}
-              className="w-full flex items-center gap-2 px-3 min-h-10 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+              className="flex-1 flex items-center gap-2 px-3 min-h-11 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
             >
               <MapPin className="size-3.5 text-primary" />
               <span>
-                {filtered.length} {plural(filtered.length, "место", "места", "мест")}
-                {visitedCount > 0 && allPlaces.length > 0 && (
+                {filters.onlyPhotos ? `${photoCount} фото` : `${filtered.length} ${plural(filtered.length, "место", "места", "мест")}`}
+                {!filters.onlyPhotos && !activeFilterCount && visitedCount > 0 && allPlaces.length > 0 && (
                   <span className="text-green-600 font-semibold"> · {visitedCount} ✓</span>
                 )}
               </span>
@@ -582,9 +650,10 @@ export default function TripMap({ active = true }: { active?: boolean }) {
                 {railCollapsed ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
               </span>
             </button>
-            {!railCollapsed && filtered.length > 0 && (
+            </div>
+            {!railCollapsed && visiblePlaces.length > 0 && (
               <div className="flex gap-1.5 overflow-x-auto no-scrollbar px-2 pb-2">
-                {filtered.map(({ place, day }) => {
+                {visiblePlaces.map(({ place, day }) => {
                   const meta = CATEGORY_META[place.category];
                   const visited = place.status === "visited";
                   return (
@@ -592,7 +661,8 @@ export default function TripMap({ active = true }: { active?: boolean }) {
                       key={place.id}
                       type="button"
                       onClick={() => openPlace(place)}
-                      className="shrink-0 w-36 rounded-xl bg-card border border-border p-2 text-left active:scale-95 transition-transform hover:border-primary/40"
+                      className={cn("shrink-0 w-44 rounded-xl bg-card border border-border p-2 text-left active:scale-95 transition-transform hover:border-primary/40", selectedPlace?.id === place.id && "border-primary bg-primary/5")}
+                      title={place.name}
                     >
                       <span className="flex items-center gap-1.5">
                         <span
@@ -607,7 +677,7 @@ export default function TripMap({ active = true }: { active?: boolean }) {
                         </span>
                         {visited && <CheckCircle2 className="size-3.5 text-green-500 ml-auto shrink-0" />}
                       </span>
-                      <span className="block text-xs font-medium truncate mt-1">{place.name}</span>
+                      <span className="line-clamp-2 text-xs font-medium break-words mt-1">{place.name}</span>
                     </button>
                   );
                 })}
@@ -617,7 +687,7 @@ export default function TripMap({ active = true }: { active?: boolean }) {
         )}
 
         {/* Пусто после фильтров */}
-        {!addMode && !filters.onlyPhotos && filtered.length === 0 && allPlaces.length > 0 && (
+        {!addMode && !walkDay && !filters.onlyPhotos && filtered.length === 0 && allPlaces.length > 0 && (
           <div className="absolute inset-0 z-[560] grid place-items-center pointer-events-none px-6">
             <div className="pointer-events-auto rounded-2xl bg-card/95 border border-border shadow-xl px-4 py-4 text-center max-w-[250px]">
               <div className="text-2xl">🔍</div>
@@ -642,7 +712,18 @@ export default function TripMap({ active = true }: { active?: boolean }) {
       </div>
 
       {/* Строка итогов под картой */}
-      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground px-1 pt-2 flex-wrap">
+      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground px-1 pt-2 flex-wrap sm:pr-20">
+        <button type="button" onClick={() => {
+          const url = new URL(window.location.href);
+          if (currentDay) url.searchParams.set("day", String(currentDay.dayNumber));
+          else url.searchParams.delete("day");
+          window.history.replaceState(window.history.state, "", url);
+          setWalking(null);
+          setActiveTab("itinerary");
+        }} className="inline-flex min-h-11 items-center gap-1 rounded-xl bg-secondary px-3 text-sm font-medium text-foreground">
+          <ArrowLeft className="size-4" aria-hidden />{currentDay ? `К дню ${currentDay.dayNumber}` : "К маршруту"}
+        </button>
+        {tiles.fallback && !tiles.failed && <button className="min-h-11 text-xs" type="button" onClick={tiles.retry}>Запасной слой · Вернуть</button>}
         {allPlaces.length > 0 && (
           <span>
             Посещено {visitedCount} из {allPlaces.length}
@@ -656,10 +737,15 @@ export default function TripMap({ active = true }: { active?: boolean }) {
         <span className="ml-auto opacity-70">{MAP_CREDIT}</span>
       </div>
 
-      <AddPlaceSheet open={addOpen} onOpenChange={setAddOpen} initial={addData} />
+      <AddPlaceSheet open={active && addOpen} onOpenChange={setAddOpen} initial={addData} onCreated={(place) => {
+        const day = days?.find((d) => d.id === place.dayId);
+        if (day) setSelectedDay(day.dayNumber);
+        if (filters.onlyPhotos || filters.onlyChill || (mapCityFilter && mapCityFilter !== day?.cityKey)) resetFilters();
+        canvasRef.current?.focusOn(place);
+      }} />
 
       <PlaceDialog
-        place={selectedPlace}
+        place={active ? selectedPlace : null}
         currency={currencySymbol(route?.meta.currency)}
         onClose={() => setSelectedPlace(null)}
       />
@@ -794,7 +880,7 @@ function CityChip({
         "flex items-center min-h-11 px-3 rounded-full text-xs font-medium whitespace-nowrap transition-colors shadow-sm border",
         active ? "text-white border-transparent" : "bg-card/90 border-border text-foreground hover:bg-accent"
       )}
-      style={active ? { background: accent ?? "#f97316" } : undefined}
+      style={active ? { background: accent ? `color-mix(in oklab, ${accent} 64%, black)` : "var(--primary)" } : undefined}
     >
       {children}
     </button>

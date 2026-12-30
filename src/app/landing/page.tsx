@@ -5,6 +5,7 @@ import { YandexMetrika } from "@/components/analytics/yandex-metrika";
 import { getPublicShowcase } from "@/lib/app-config";
 import { LandingSeen } from "./landing-seen";
 import { LandingView } from "./landing-view";
+import { AndroidDownload } from "@/components/android-download";
 import { isInAppBrowser, sanitizeInviteParam } from "./showcase";
 import "./landing.css";
 
@@ -45,6 +46,7 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
       <LandingSeen />
       {/* ?code=… из ссылки в профиле TikTok едет в регистрацию; во встроенном браузере соцсети подсказываем, как открыть нормально */}
       <LandingView
+        android={<AndroidDownload placement="landing" />}
         showcase={showcase}
         inviteCode={sanitizeInviteParam(params.code)}
         inAppBrowser={isInAppBrowser(h.get("user-agent"))}

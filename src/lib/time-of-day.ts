@@ -79,9 +79,10 @@ export function daySections<T extends { timeOfDay: string | null }>(places: T[])
     label: s.label,
     places: places.filter((p) => p.timeOfDay === s.key),
   })).filter((s) => s.places.length > 0);
-  const rest = places.filter((p) => !p.timeOfDay);
+  // Неизвестные слоты из старых поездок тоже видны. Порядок как у линии на карте.
+  const rest = places.filter((p) => !RANK_BY_KEY.has(p.timeOfDay ?? ""));
   if (rest.length > 0) {
     sections.push({ key: "other", label: "Без времени", places: rest });
   }
-  return sections;
+  return sections.sort((a, b) => timeSortRank(a.key) - timeSortRank(b.key));
 }

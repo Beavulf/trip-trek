@@ -53,7 +53,7 @@ export function InstallAppRow() {
           <Smartphone className="size-4.5 text-muted-foreground" />
         </div>
         <div className="flex-1 min-w-0">
-          <div className="text-sm font-medium">Установить приложение</div>
+          <div className="text-sm font-medium">Установить веб-версию</div>
           <div className="text-xs text-muted-foreground">{ROW_COPY[surface]}</div>
         </div>
         <ArrowRight className="size-4 text-muted-foreground shrink-0" />

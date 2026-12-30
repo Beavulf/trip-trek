@@ -1,9 +1,14 @@
 "use client";
 
+import { useTabState } from "./tab-memory";
+
+import { useIsOnline } from "@/hooks/use-is-online";
+
+import { SectionCover, coverAction, coverSecondary } from "./section-cover";
+
 import { useFoods, useUpdateFood, parseWantedBy, type FoodItem } from "@/hooks/use-trip";
-import { useRouteDays, useTrip, useCurrentTripId } from "@/hooks/use-trip";
+import { useTrip, useCurrentTripId } from "@/hooks/use-trip";
 import { useAuth } from "@/hooks/use-auth";
-import { motion } from "framer-motion";
 import {
   UtensilsCrossed,
   Star,
@@ -19,7 +24,8 @@ import {
   Flame,
   Sparkles,
 } from "lucide-react";
-import { useState, useMemo } from "react";
+import { memo, useState, useMemo } from "react";
+import { GroupedList, orderedGroups } from "./grouped-list";
 import { toast } from "sonner";
 import { cn, plural } from "@/lib/utils";
 import { useTripStore } from "@/lib/trip-store";
@@ -33,32 +39,23 @@ const MEDALS = ["🥇", "🥈", "🥉"];
 
 export function FoodGuide() {
   const tripId = useCurrentTripId();
-  const [cityFilter, setCityFilter] = useState<string>("all");
-  const [status, setStatus] = useState<"all" | "tried" | "todo">("all");
-  const [query, setQuery] = useState("");
+  const [cityFilter, setCityFilter] = useTabState<string>("cityFilter", "all");
+  const [status, setStatus] = useTabState<"all" | "tried" | "todo">("status", "all");
+  const [query, setQuery] = useTabState("query", "");
   const [sheetId, setSheetId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [packOpen, setPackOpen] = useState(false);
-  const { data: foods, isLoading, error: foodsError, refetch: refetchFoods } = useFoods();
-  const { data: trip, error: tripError, refetch: refetchTrip } = useTrip();
-  const { data: days } = useRouteDays();
+  const { data: foods, isLoading, isPaused, error: foodsError, refetch: refetchFoods } = useFoods();
+  const online = useIsOnline();
+  const { data: trip, isPaused: tripPaused, error: tripError, refetch: refetchTrip } = useTrip();
+  // Порядок городов уже в сводке. Полный маршрут с местами для еды не нужен.
+  const days = trip?.days;
   const { data: session } = useAuth();
+  const role = trip?.participants.find((p) => p.id === session?.user?.id)?.role;
+  const canEdit = online && (role === "owner" || role === "member");
   const currentUserId = (session?.user as { id?: string } | undefined)?.id || "";
-  const { setTripSwitcherOpen } = useTripStore();
+  const setTripSwitcherOpen = useTripStore((s) => s.setTripSwitcherOpen);
   const priceSym = currencySymbol(trip?.settings?.currency || "USD");
-
-  /* Города маршрута по порядку дней — меню идёт вслед за маршрутом */
-  const dayCityOrder = useMemo(() => {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    (days ?? []).forEach((d) => {
-      if (d.city && !seen.has(d.city)) {
-        seen.add(d.city);
-        out.push(d.city);
-      }
-    });
-    return out;
-  }, [days]);
 
   /* Город → номер первого дня маршрута в этом городе */
   const cityDayNumber = useMemo(() => {
@@ -69,18 +66,23 @@ export function FoodGuide() {
     return m;
   }, [days]);
 
+  const dayCityOrder = useMemo(() => [...cityDayNumber.keys()], [cityDayNumber]);
+
   /* Все города еды: сначала по маршруту, остальные по алфавиту */
   const foodCities = useMemo(() => {
     if (!foods) return [];
     const set = new Set(foods.map((f) => f.city));
     const known = dayCityOrder.filter((c) => set.has(c));
     const rest = Array.from(set)
-      .filter((c) => !dayCityOrder.includes(c))
+      .filter((c) => !cityDayNumber.has(c))
       .sort((a, b) => a.localeCompare(b, "ru"));
     return [...known, ...rest];
-  }, [foods, dayCityOrder]);
+  }, [foods, dayCityOrder, cityDayNumber]);
 
-  const cityColorOf = (city: string) => CITY_PALETTE[Math.max(0, foodCities.indexOf(city)) % CITY_PALETTE.length];
+  const cityColors = useMemo(
+    () => new Map(foodCities.map((city, i) => [city, CITY_PALETTE[i % CITY_PALETTE.length]])), [foodCities]
+  );
+  const cityColorOf = (city: string) => cityColors.get(city) ?? CITY_PALETTE[0];
 
   const filtered = useMemo(() => {
     if (!foods) return [];
@@ -98,18 +100,9 @@ export function FoodGuide() {
   }, [foods, status, cityFilter, query]);
 
   /* Группировка по городам в порядке маршрута */
-  const grouped = useMemo(() => {
-    const map = new Map<string, FoodItem[]>();
-    filtered.forEach((f) => {
-      const arr = map.get(f.city) ?? [];
-      arr.push(f);
-      map.set(f.city, arr);
-    });
-    const order = foodCities.filter((c) => map.has(c));
-    return order.map((city) => [city, map.get(city)!] as const);
-  }, [filtered, foodCities]);
+  const grouped = useMemo(() => orderedGroups(filtered, foodCities, (f) => f.city), [filtered, foodCities]);
 
-  const triedCount = foods?.filter((f) => f.tried).length ?? 0;
+  const triedCount = useMemo(() => foods?.filter((f) => f.tried).length ?? 0, [foods]);
   const totalCount = foods?.length ?? 0;
   const todoCount = totalCount - triedCount;
   const votesTotal = useMemo(
@@ -127,7 +120,8 @@ export function FoodGuide() {
     [foods]
   );
 
-  const sheetFood = useMemo(() => foods?.find((f) => f.id === sheetId) ?? null, [foods, sheetId]);
+  const sheetFood = sheetId ? foods?.find((f) => f.id === sheetId) ?? null : null;
+  if (sheetId && !isLoading && !sheetFood) setSheetId(null);
 
   const participants: ParticipantLite[] = useMemo(
     () =>
@@ -137,8 +131,10 @@ export function FoodGuide() {
         emoji: p.emoji ?? "👤",
         color: p.color ?? "#94a3b8",
       })),
-    [trip]
+    [trip?.participants]
   );
+  const participantById = useMemo(() => new Map(participants.map((p) => [p.id, p])), [participants]);
+  const existingNames = useMemo(() => (foods ?? []).map((f) => f.name), [foods]);
 
   /* Поделиться меню: системный шеринг → буфер обмена */
   const shareMenu = async () => {
@@ -197,6 +193,9 @@ export function FoodGuide() {
     );
   }
 
+  if ((!trip && tripPaused) || (!foods && isPaused)) {
+    return <p role="status" className="mx-auto max-w-sm py-12 text-center text-sm text-muted-foreground">Для загрузки гастрогида нужен интернет. Данные появятся, когда связь восстановится.</p>;
+  }
   if (tripError) {
     return (
       <div className="space-y-2 py-16 text-center text-muted-foreground">
@@ -228,7 +227,7 @@ export function FoodGuide() {
     );
   }
 
-  if (isLoading && !foods) {
+  if (!trip || (isLoading && !foods)) {
     return <FoodSkeleton />;
   }
 
@@ -236,65 +235,22 @@ export function FoodGuide() {
   const hasFilter = cityFilter !== "all" || status !== "all" || query.trim() !== "";
 
   return (
-    <div className="space-y-4 animate-fade-up pb-20">
-      {/* Герой: подача */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-orange-500 via-rose-500 to-pink-500 p-5 text-white shadow-xl">
-        <div className="absolute -bottom-6 -right-4 select-none text-[120px] opacity-15 leading-none">🍜</div>
-        <div className="relative">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.2em] text-white/75">
-                <UtensilsCrossed className="size-3.5 shrink-0" /> Меню поездки
-              </div>
-              <h1 className="mt-1 text-2xl font-bold">Что попробовать</h1>
-              <p className="mt-1 text-sm text-white/85">
-                {totalCount > 0 ? (
-                  <>
-                    Попробовали <b className="tabular-nums">{triedCount}</b> из{" "}
-                    <b className="tabular-nums">{totalCount}</b>
-                    {votesTotal > 0 && (
-                      <span className="text-white/70">
-                        {" "}
-                        · 🔥 {votesTotal} {plural(votesTotal, "голос", "голоса", "голосов")} «хочу»
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  "Гастрогид вашей компании"
-                )}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={shareMenu}
-              disabled={totalCount === 0}
-              aria-label="Поделиться меню"
-              className="grid size-11 shrink-0 place-items-center rounded-full bg-white/15 backdrop-blur transition-transform active:scale-95 disabled:opacity-40"
-            >
-              <Share2 className="size-4" />
-            </button>
-          </div>
-          {totalCount > 0 && (
-            <div className="mt-3 h-1.5 max-w-[240px] overflow-hidden rounded-full bg-white/20">
-              {/* CSS-transition вместо motion: не зависит от rAF (встроенные браузеры мессенджеров его душат) */}
-              <div
-                className="h-full rounded-full bg-white transition-[width] duration-700 ease-out"
-                style={{ width: `${(triedCount / totalCount) * 100}%` }}
-              />
-            </div>
-          )}
-          {/* ИИ-подборка блюд шефа; «Рестораны рядом» при схлопе переехали в Chill */}
-          <div className="mt-3 flex gap-2">
-            <button
-              type="button"
-              onClick={() => setPackOpen(true)}
-              className="flex-1 min-h-11 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur px-3 flex items-center justify-center gap-1.5 text-xs font-medium transition-colors active:scale-[0.98]"
-            >
-              <Sparkles className="size-4" /> Подборка шефа
-            </button>
-          </div>
-        </div>
-      </div>
+    <div className="mx-auto max-w-3xl space-y-4 pb-20 [overflow-wrap:anywhere]">
+      <SectionCover scene="food" label="Меню поездки" title="Что попробовать"
+        caption={hasFoods ? `Попробовали ${triedCount} из ${totalCount}${votesTotal ? " · хотят попробовать " + votesTotal : ""}` :
+          canEdit ? "Соберите блюда по городам. Друзья смогут голосовать и ставить оценки." : "Здесь появятся блюда и оценки участников поездки."}>
+        {canEdit && <>
+          <button type="button" className={coverAction} aria-label="Добавить блюдо" onClick={() => setAddOpen(true)}>
+            <Plus className="size-4" /> <span className="sm:hidden">Блюдо</span><span className="hidden sm:inline">Добавить блюдо</span>
+          </button>
+          <button type="button" className={coverSecondary} aria-label="Подборка шефа" onClick={() => setPackOpen(true)}>
+            <Sparkles className="size-4" /> <span>Подборка<span className="hidden sm:inline"> шефа</span></span>
+          </button>
+        </>}
+        {hasFoods && <button type="button" className={coverSecondary} onClick={shareMenu} aria-label="Поделиться меню">
+          <Share2 className="size-4" /> Поделиться
+        </button>}
+      </SectionCover>
 
       {/* Топ вкусов: лучшие оценки компании */}
       {topRated.length > 0 && (
@@ -326,7 +282,7 @@ export function FoodGuide() {
                     {i < 3 && <span className="text-xs">{MEDALS[i]}</span>}
                     <span className="truncate text-xs font-semibold leading-tight">{f.name}</span>
                   </span>
-                  <span className="mt-0.5 flex items-center gap-0.5 text-[11px] font-semibold text-amber-600">
+                  <span className="mt-0.5 flex items-center gap-0.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
                     <Star className="size-3 fill-amber-400 text-amber-400" /> {f.rating}/5
                   </span>
                 </span>
@@ -346,14 +302,14 @@ export function FoodGuide() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Найти блюдо или место…"
               aria-label="Поиск по блюдам"
-              className="w-full rounded-xl border border-input bg-card py-2.5 pl-9 pr-10 text-sm input-mobile"
+              className="w-full rounded-xl border border-input bg-card py-2.5 pl-9 pr-12 text-sm input-mobile"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery("")}
                 aria-label="Очистить поиск"
-                className="absolute right-1.5 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-accent"
+                className="absolute right-0.5 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-accent"
               >
                 <X className="size-4" />
               </button>
@@ -376,12 +332,13 @@ export function FoodGuide() {
                 aria-label={`Фильтр: ${s.label}, ${s.count}`}
                 aria-pressed={status === s.key}
                 className={cn(
-                  "flex min-h-11 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition-colors",
+                  "flex min-h-11 min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-xs font-medium transition-colors sm:flex-row sm:gap-1.5 sm:py-2",
                   status === s.key ? "bg-primary text-primary-foreground" : "border border-border bg-card hover:bg-accent"
                 )}
               >
-                <span>{s.emoji}</span> {s.label}
-                <span className={cn("tabular-nums", status === s.key ? "text-primary-foreground/70" : "text-muted-foreground")}>
+                <span className="hidden sm:inline" aria-hidden>{s.emoji}</span>
+                <span>{s.label}</span>
+                <span className={cn("shrink-0 whitespace-nowrap tabular-nums", status === s.key ? "text-primary-foreground" : "text-muted-foreground")}>
                   {s.count}
                 </span>
               </button>
@@ -428,8 +385,6 @@ export function FoodGuide() {
         </>
       )}
 
-      {/* Кнопка добавления блюда */}
-      <AddFoodButton onClick={() => setAddOpen(true)} />
 
       {/* Меню по городам */}
       {isLoading ? (
@@ -454,78 +409,73 @@ export function FoodGuide() {
             </button>
           </div>
         ) : (
-          !hasFoods && (
-            <div className="space-y-2 rounded-2xl border-2 border-dashed border-border py-12 text-center">
-              <div className="text-3xl">🍽️</div>
-              <p className="text-sm font-medium text-muted-foreground">Меню пока пустое</p>
-              <p className="mx-auto max-w-xs text-xs text-muted-foreground">
-                Добавьте блюда, которые хочется попробовать: чек-лист, фото и оценки помогут вспомнить лучшее
-              </p>
-              <button
-                type="button"
-                onClick={() => setAddOpen(true)}
-                className="mt-2 min-h-11 rounded-xl bg-primary px-4 py-2.5 text-xs font-medium text-primary-foreground"
-              >
-                Добавить первое блюдо
-              </button>
+          !hasFoods && canEdit && (
+            <div className="space-y-2 px-2 py-2">
+              <h2 className="font-semibold">С чего начать</h2>
+              <p className="text-sm leading-6 text-muted-foreground">Знаете блюдо? Укажите его название и город. Если нужны идеи, «Подборка шефа» предложит местные блюда с помощью ИИ.</p>
             </div>
           )
         )
       ) : (
         <div className="space-y-5">
-          {grouped.map(([cityKey, items]) => {
-            const color = cityColorOf(cityKey);
-            const dayNum = cityDayNumber.get(cityKey);
-            return (
-              <div key={cityKey}>
-                {/* Заголовок города — «глава меню» */}
-                <div className="sticky sticky-under-shell z-10 mb-2 flex items-center gap-2 rounded-lg bg-background/80 py-1 backdrop-blur-sm">
-                  <div
-                    className="grid size-7 place-items-center rounded-lg text-xs font-bold text-white"
-                    style={{ background: color }}
-                  >
-                    {cityKey[0]}
+          <GroupedList groups={grouped} filterKey={JSON.stringify([tripId, query, status, cityFilter])}>
+            {({ key: cityKey, items, count }) => {
+              const color = cityColorOf(cityKey);
+              const dayNum = cityDayNumber.get(cityKey);
+              return (
+                <div key={cityKey}>
+                  {/* Заголовок города — «глава меню» */}
+                  <div className="sticky sticky-under-shell z-10 mb-2 flex items-center gap-2 rounded-lg bg-background/80 py-1 backdrop-blur-sm">
+                    <div
+                      className="grid size-7 place-items-center rounded-lg text-xs font-bold text-white"
+                      style={{ background: color }}
+                    >
+                      {cityKey[0]}
+                    </div>
+                    <div className="text-sm font-semibold">{cityKey}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {count} {plural(count, "блюдо", "блюда", "блюд")}
+                    </div>
+                    {dayNum && (
+                      <span className="ml-auto rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        День {dayNum}
+                      </span>
+                    )}
                   </div>
-                  <div className="text-sm font-semibold">{cityKey}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {items.length} {plural(items.length, "блюдо", "блюда", "блюд")}
-                  </div>
-                  {dayNum && (
-                    <span className="ml-auto rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                      День {dayNum}
-                    </span>
-                  )}
-                </div>
 
-                <div className="space-y-2">
-                  {/* Без AnimatePresence/exit: в webview без rAF exit-анимации
-                      не завершаются и «зависшие» карточки остаются в DOM */}
-                  {items.map((food) => (
-                    <FoodCard
-                      key={food.id}
-                      food={food}
-                      color={color}
-                      dayNumber={dayNum}
-                      currentUserId={currentUserId}
-                      participants={participants}
-                      onOpen={() => setSheetId(food.id)}
-                    />
-                  ))}
+                  <div className="space-y-2">
+                    {/* Без AnimatePresence/exit: в webview без rAF exit-анимации
+                        не завершаются и «зависшие» карточки остаются в DOM */}
+                    {items.map((food) => (
+                      <FoodCard
+                        canEdit={canEdit}
+                        key={food.id}
+                        food={food}
+                        color={color}
+                        dayNumber={dayNum}
+                        currentUserId={currentUserId}
+                        participantById={participantById}
+                        onOpen={setSheetId}
+                      />
+                    ))}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            }}
+          </GroupedList>
         </div>
       )}
 
       {totalCount > 0 && (
         <p className="px-1 text-[11px] text-muted-foreground">
-          «Попробовали» — общее для всей компании · тап по блюду открывает карточку с редактированием
+          Нажмите на блюдо, чтобы открыть карточку. Отметки «Попробовали» видны всей группе.
         </p>
       )}
 
       {/* Шторки */}
       <FoodSheet
+        key={sheetFood?.id ?? ""}
+        canEdit={canEdit}
         food={sheetFood}
         open={!!sheetFood}
         onOpenChange={(v) => !v && setSheetId(null)}
@@ -535,18 +485,19 @@ export function FoodGuide() {
         currentUserId={currentUserId}
       />
       <AddFoodSheet
-        open={addOpen}
+        key={String(addOpen)}
+        open={canEdit && addOpen}
         onOpenChange={setAddOpen}
         dayCities={dayCityOrder}
         priceSym={priceSym}
-        defaultCity={cityFilter !== "all" ? cityFilter : undefined}
+        defaultCity={cityFilter !== "all" ? cityFilter : dayCityOrder[0]}
       />
       <FoodPackSheet
-        open={packOpen}
+        open={canEdit && packOpen}
         onClose={() => setPackOpen(false)}
         city={dayCityOrder[0] || ""}
         cities={dayCityOrder}
-        existingNames={(foods ?? []).map((f) => f.name)}
+        existingNames={existingNames}
         onAdded={() => void refetchFoods()}
       />
     </div>
@@ -555,25 +506,26 @@ export function FoodGuide() {
 
 /* ─── Карточка блюда: строка живого меню ─────────────────────────────── */
 
-function FoodCard({
+const FoodCard = memo(function FoodCard({
+  canEdit,
   food,
   color,
   dayNumber,
   currentUserId,
-  participants,
+  participantById,
   onOpen,
 }: {
+  canEdit: boolean;
   food: FoodItem;
   color: string;
   dayNumber?: number;
   currentUserId: string;
-  participants: ParticipantLite[];
-  onOpen: () => void;
+  participantById: ReadonlyMap<string, ParticipantLite>;
+  onOpen: (foodId: string) => void;
 }) {
   const update = useUpdateFood();
   const voters = parseWantedBy(food);
   const iWant = !!currentUserId && voters.includes(currentUserId);
-  const participantById = useMemo(() => new Map(participants.map((p) => [p.id, p])), [participants]);
 
   const toggleTried = () => {
     update.mutate(
@@ -608,17 +560,15 @@ function FoodCard({
   };
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.22 }}
+    <div
       role="button"
       tabIndex={0}
-      onClick={onOpen}
+      onClick={() => onOpen(food.id)}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          onOpen();
+          onOpen(food.id);
         }
       }}
       aria-label={`Открыть блюдо ${food.name}`}
@@ -633,7 +583,7 @@ function FoodCard({
         <div className="relative size-16 shrink-0">
           {food.imageUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={food.imageUrl} alt="" className="size-16 rounded-xl object-cover" />
+            <img src={food.imageUrl} alt="" loading="lazy" decoding="async" className="size-16 rounded-xl object-cover" />
           ) : (
             <div className="grid size-16 place-items-center rounded-xl bg-orange-500/10 text-3xl">
               {food.emoji || "🍽️"}
@@ -692,7 +642,7 @@ function FoodCard({
                 )}
               </span>
             )}
-            {!food.tried && currentUserId && (
+            {canEdit && !food.tried && currentUserId && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -724,7 +674,7 @@ function FoodCard({
               </span>
             )}
             <span className="flex-1" />
-            <button
+            {canEdit && <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
@@ -740,29 +690,15 @@ function FoodCard({
               ) : (
                 <Circle className="size-6 text-muted-foreground/80 transition-colors hover:text-primary" />
               )}
-            </button>
+            </button>}
           </div>
         </div>
       </div>
-    </motion.div>
+    </div>
   );
-}
+});
 
 /* ─── Кнопка добавления + скелет загрузки ────────────────────────────── */
-
-function AddFoodButton({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label="Добавить блюдо"
-      className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-border py-3 transition-colors hover:border-primary hover:text-primary active:scale-[0.99]"
-    >
-      <Plus className="size-5" />
-      <span className="text-sm font-medium">Добавить блюдо</span>
-    </button>
-  );
-}
 
 function FoodSkeleton() {
   return (

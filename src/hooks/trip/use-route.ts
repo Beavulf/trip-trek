@@ -1,6 +1,8 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { launchFetch } from "@/lib/launch-fetch";
+
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import type { Day } from "@/lib/types";
 import { queryKeys } from "@/lib/query-keys";
 import { calculateCurrentDayNumber } from "@/lib/trip-days";
@@ -22,8 +24,8 @@ export interface RouteReadModel {
 }
 
 async function fetchRoute(tripId: string): Promise<RouteReadModel> {
-  const r = await fetch(`/api/route?tripId=${tripId}`);
-  if (!r.ok) throw new Error("fetch route failed");
+  const r = await launchFetch(`/api/route?tripId=${encodeURIComponent(tripId)}`);
+  if (!r.ok) throw Object.assign(new Error("fetch route"), { status: r.status });
   const model: RouteReadModel = await r.json();
   // Как в useTrip: день считает устройство, у сервера часы в UTC
   return { ...model, meta: { ...model.meta, currentDayNumber: calculateCurrentDayNumber(model.meta.startDate, model.meta.totalDays) } };
@@ -34,9 +36,8 @@ async function fetchRoute(tripId: string): Promise<RouteReadModel> {
  * Единственный источник данных маршрута для карты/маршрута/диалогов —
  * вместо прежних параллельных useDays + useTrip.
  */
-export function useRoute() {
-  const tripId = useCurrentTripId();
-  return useQuery<RouteReadModel>({
+export function routeOptions(tripId: string) {
+  return queryOptions<RouteReadModel>({
     queryKey: queryKeys.route(tripId),
     queryFn: () => (tripId ? fetchRoute(tripId) : Promise.reject(new Error("no trip selected"))),
     enabled: !!tripId,
@@ -47,17 +48,15 @@ export function useRoute() {
   });
 }
 
+export function useRoute() {
+  return useQuery(routeOptions(useCurrentTripId()));
+}
+
 /**
  * Только дни — для потребителей, которым мета не нужна (селекты дня, кнопки удаления).
  * Тот же кэш ["route", tripId], select не дёргает лишних ререндеров на мете.
  */
 export function useRouteDays() {
   const tripId = useCurrentTripId();
-  return useQuery<RouteReadModel, Error, Day[]>({
-    queryKey: queryKeys.route(tripId),
-    queryFn: () => (tripId ? fetchRoute(tripId) : Promise.reject(new Error("no trip selected"))),
-    select: (r) => r.days,
-    enabled: !!tripId,
-    staleTime: 60_000, // см. useRoute: мутации и WS-шина инвалидируют ключ сами
-  });
+  return useQuery({ ...routeOptions(tripId), select: (r) => r.days });
 }

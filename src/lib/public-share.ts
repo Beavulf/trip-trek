@@ -43,3 +43,9 @@ export function activeShareWhere(token: string, now = new Date()): Prisma.TripWh
 
 /** Фото, которые видно гостю (владелец может скрыть отдельные кадры) */
 export const PUBLIC_PHOTO_WHERE = { hiddenFromPublic: false } satisfies Prisma.PhotoWhereInput;
+
+/** Никаких путей из хранилища в ответах гостю, в том числе в превью мессенджеров. */
+export function publicPhotoUrls(token: string, id: string) {
+  const url = `/p/${encodeURIComponent(token)}/image/${encodeURIComponent(id)}`;
+  return { url, thumbUrl: `${url}?thumb=1` };
+}

@@ -1,5 +1,7 @@
 import { YandexMetrika } from "@/components/analytics/yandex-metrika";
+import { UpdateIndex } from "@/components/trip/updates/update-index";
 import { MainApp } from "./app-client";
+import { launchScript } from "./launch-script";
 
 // Сам SPA — клиентский, а счётчику Метрики нужно читать env в рантайме (как на
 // /login): без force-dynamic страница отрисовалась бы при сборке и «запомнила»
@@ -10,8 +12,9 @@ export const dynamic = "force-dynamic";
 export default function Home() {
   return (
     <>
+      <script dangerouslySetInnerHTML={{ __html: launchScript }} />
       <YandexMetrika />
-      <MainApp />
+      <UpdateIndex scope="trip"><MainApp /></UpdateIndex>
     </>
   );
 }

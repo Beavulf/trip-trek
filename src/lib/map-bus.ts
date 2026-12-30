@@ -10,6 +10,11 @@ export interface MapFocusRequest {
   lng: number;
   /** Если задан — карта ещё и выбирает место (как тап по маркеру) */
   placeId?: string;
+  /** Явный переход «На карте» из выбранного дня маршрута. */
+  dayId?: string;
+  /** Из карточки дня открываем прогулку, обычная кнопка карты показывает все места. */
+  walk?: boolean;
+  tripId?: string;
 }
 
 let pending: MapFocusRequest | null = null;

@@ -23,8 +23,8 @@ const photo = (over: Partial<Photo> = {}): Photo => ({
   ...over,
 });
 
-const masonry = (p: Photo, animate = false) =>
-  renderToStaticMarkup(createElement(MasonryTile, { photo: p, index: 0, animate, onOpen: () => {} }));
+const masonry = (p: Photo) =>
+  renderToStaticMarkup(createElement(MasonryTile, { photo: p, index: 0, onOpen: () => {} }));
 
 describe("MasonryTile", () => {
   it("с размерами из БД резервирует место под картинку: aspect-ratio и без заглушки 120px", () => {
@@ -52,9 +52,8 @@ describe("MasonryTile", () => {
     expect(masonry(photo({ thumbUrl: null }))).toContain('src="/uploads/a.jpg"');
   });
 
-  it("анимация входа только у animate: иначе обычная кнопка без motion-стилей", () => {
-    expect(masonry(photo(), true)).toContain("opacity:0");
-    expect(masonry(photo(), false)).not.toContain("opacity:0");
+  it("сразу показывает плитки, без скрытия при каждом изменении фильтра", () => {
+    expect(masonry(photo())).not.toContain("opacity:0");
   });
 
   it("подпись дня и города на плитке", () => {

@@ -82,7 +82,7 @@ export function ExpenseHistory({
   return (
     <div className="mx-auto max-w-3xl space-y-3">
       {/* Ширина сверху ограничена: на компьютере сумма в конце строки уезжала от названия на полэкрана */}
-      <div className="-mx-3 flex gap-1.5 overflow-x-auto px-3 no-scrollbar sm:mx-0 sm:px-0" role="group" aria-label="Какие траты показать">
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Какие траты показать">
         {chips.map((chip) => {
           const active = filter === chip.key;
           return (
@@ -95,7 +95,7 @@ export function ExpenseHistory({
                 onShowAllChange(false);
               }}
               className={cn(
-                "flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-[background-color,color,transform] active:scale-95",
+                "flex min-h-11 shrink-0 items-center gap-1 rounded-full border px-2 min-[380px]:px-3.5 text-xs font-medium transition-colors",
                 active
                   ? "border-primary bg-primary text-primary-foreground"
                   : "border-border bg-secondary text-muted-foreground hover:text-foreground"

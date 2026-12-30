@@ -1,14 +1,12 @@
 "use client";
 
 import { useState, useRef, useEffect, useMemo, useCallback } from "react";
-import { createPortal } from "react-dom";
-import { motion, AnimatePresence } from "framer-motion";
-import { Share2, Download, X, Loader2, Image as ImageIcon, Copy, Check, Play, Pause, Film } from "lucide-react";
+import { MobileBottomSheet } from "./mobile-bottom-sheet";
+import { Share2, Download, Loader2, Image as ImageIcon, Copy, Check, Play, Pause, Film } from "lucide-react";
 import { useTrip, useCurrentTripId } from "@/hooks/use-trip";
 import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { useBodyScrollLock } from "@/hooks/use-body-scroll-lock";
 import { useTripStore } from "@/lib/trip-store";
 import { CARD_VARIANTS, type CardData, type CardVariantId } from "./share-card-art";
 import { currencySymbol } from "@/lib/currencies";
@@ -34,7 +32,6 @@ export function ShareCard({
   onOpenChange: (v: boolean) => void;
   initialVariant?: CardVariantId;
 }) {
-  useBodyScrollLock(open);
   const tripId = useCurrentTripId();
   const { data: trip } = useTrip();
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -182,21 +179,9 @@ export function ShareCard({
   if (!open || typeof document === "undefined") return null;
 
   if (!tripId || !trip || !data) {
-    return createPortal(
-      <AnimatePresence>
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={() => onOpenChange(false)}
-          className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
-        >
-          <motion.div
-            initial={{ y: "100%" }}
-            animate={{ y: 0 }}
-            onClick={(e) => e.stopPropagation()}
-            className="bg-card w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] text-center space-y-3"
-          >
+    return (
+      <MobileBottomSheet open={open} onOpenChange={onOpenChange} title="Карточка поездки"
+        zIndexClass="z-[200]" contentClassName="text-center space-y-3">
             <div className="text-4xl">🧭</div>
             <p className="text-sm font-medium">Нет активной поездки</p>
             <p className="text-xs text-muted-foreground">Создай или выбери поездку, чтобы поделиться карточкой</p>
@@ -210,17 +195,7 @@ export function ShareCard({
             >
               Мои поездки →
             </button>
-            <button
-              type="button"
-              onClick={() => onOpenChange(false)}
-              className="w-full min-h-11 text-sm text-muted-foreground"
-            >
-              Закрыть
-            </button>
-          </motion.div>
-        </motion.div>
-      </AnimatePresence>,
-      document.body
+      </MobileBottomSheet>
     );
   }
 
@@ -346,44 +321,10 @@ export function ShareCard({
 
   const busy = gifProgress !== null;
 
-  return createPortal(
-    <AnimatePresence>
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        onClick={() => { onOpenChange(false); }}
-        className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
-      >
-        <motion.div
-          initial={{ y: "100%", opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          exit={{ y: "100%", opacity: 0 }}
-          transition={{ type: "spring", stiffness: 320, damping: 32 }}
-          onClick={(e) => e.stopPropagation()}
-          className="bg-card w-full sm:max-w-md max-h-[95vh] rounded-t-3xl sm:rounded-3xl overflow-y-auto pb-[env(safe-area-inset-bottom)]"
-        >
-          {/* Handle */}
-          <div className="sm:hidden flex justify-center pt-2.5 pb-1">
-            <div className="w-10 h-1 rounded-full bg-muted-foreground/30" />
-          </div>
-
-          {/* Header */}
-          <div className="sticky top-0 bg-card/95 backdrop-blur px-4 py-3 border-b border-border flex items-center justify-between z-10">
-            <h2 className="font-bold text-base flex items-center gap-2">
-              <ImageIcon className="size-4" /> Карточка поездки
-            </h2>
-            <button
-              type="button"
-              onClick={() => { onOpenChange(false); }}
-              aria-label="Закрыть"
-              className="size-11 rounded-full hover:bg-accent grid place-items-center"
-            >
-              <X className="size-4" />
-            </button>
-          </div>
-
-          <div className="p-4 space-y-4">
+  return (
+    <MobileBottomSheet open={open} onOpenChange={onOpenChange} title="Карточка поездки"
+      titleIcon={<ImageIcon className="size-4" />} zIndexClass="z-[200]">
+          <div className="space-y-4">
             {/* Выбор варианта */}
             <div className="chip-rail flex gap-2 overflow-x-auto -mx-1 px-1 pb-1">
               {CARD_VARIANTS.map((v) => (
@@ -514,9 +455,6 @@ export function ShareCard({
             )}
 
           </div>
-        </motion.div>
-      </motion.div>
-    </AnimatePresence>,
-    document.body
+    </MobileBottomSheet>
   );
 }

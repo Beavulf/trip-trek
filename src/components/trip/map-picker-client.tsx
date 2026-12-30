@@ -2,10 +2,11 @@
 
 // CSS Leaflet едет вместе с этим чанком (см. trip-map.tsx)
 import "leaflet/dist/leaflet.css";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { MapContainer, TileLayer, Marker, useMapEvents, useMap } from "react-leaflet";
 import L from "leaflet";
 import { TILE_LAYERS } from "@/lib/map-layers";
+import type { useMapTiles } from "./map/use-map-tiles";
 
 function makePickerIcon() {
   return L.divIcon({
@@ -19,14 +20,13 @@ function makePickerIcon() {
 export default function PickerClient({
   pos,
   setPos,
+  tiles,
 }: {
   pos: { lat: number; lng: number };
   setPos: (p: { lat: number; lng: number }) => void;
+  tiles: ReturnType<typeof useMapTiles>;
 }) {
-  const [icon, setIcon] = useState<L.DivIcon | null>(null);
-  useEffect(() => {
-    setIcon(makePickerIcon());
-  }, []);
+  const icon = useMemo(() => makePickerIcon(), []);
 
   return (
     <MapContainer
@@ -36,9 +36,11 @@ export default function PickerClient({
       zoomControl={true}
     >
       <TileLayer
-        // Общая подложка из lib/map-layers — раньше пикер держал свой CARTO-ключ
-        url={TILE_LAYERS.voyager.url}
-        attribution={TILE_LAYERS.voyager.attr}
+        key={tiles.tileKey}
+        url={TILE_LAYERS[tiles.layer].url}
+        attribution={TILE_LAYERS[tiles.layer].attr}
+        eventHandlers={tiles.handlers}
+        maxNativeZoom={tiles.layer === "light" ? 16 : 19}
       />
       <PickerMarker pos={pos} setPos={setPos} icon={icon} />
       <RecenterOn pos={pos} />
@@ -57,7 +59,7 @@ function PickerMarker({
 }) {
   useMapEvents({
     click(e) {
-      setPos({ lat: e.latlng.lat, lng: e.latlng.lng });
+      setPos({ lat: e.latlng.lat, lng: e.latlng.wrap().lng });
     },
   });
   if (!icon) return null;
@@ -68,7 +70,7 @@ function PickerMarker({
       draggable={true}
       eventHandlers={{
         dragend: (e) => {
-          const ll = e.target.getLatLng();
+          const ll = e.target.getLatLng().wrap();
           setPos({ lat: ll.lat, lng: ll.lng });
         },
       }}
@@ -79,7 +81,13 @@ function PickerMarker({
 function RecenterOn({ pos }: { pos: { lat: number; lng: number } }) {
   const map = useMap();
   useEffect(() => {
-    map.panTo([pos.lat, pos.lng]);
+    map.invalidateSize();
+    map.panTo([pos.lat, pos.lng], { animate: false });
   }, [pos.lat, pos.lng, map]);
+  useEffect(() => {
+    const observer = new ResizeObserver(() => map.invalidateSize());
+    observer.observe(map.getContainer());
+    return () => observer.disconnect();
+  }, [map]);
   return null;
 }

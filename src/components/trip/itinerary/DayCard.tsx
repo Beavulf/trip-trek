@@ -10,6 +10,7 @@ import { daySections, type DaySection } from "@/lib/time-of-day";
 import { useReorderPlaces } from "@/hooks/use-trip";
 import { toast } from "sonner";
 import { PlaceRow } from "./PlaceRow";
+import { WalkSummary } from "./WalkSummary";
 import { DeleteDayButton } from "./DeleteDayButton";
 
 interface DayCardProps {
@@ -24,6 +25,8 @@ interface DayCardProps {
   isPast?: boolean;
   /** Раскрыт при монтировании (по умолчанию — нет) */
   defaultExpanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
+  onWalk?: () => void;
   /** Зритель только смотрит: кнопок правки нет */
   canEdit?: boolean;
   /** Где ночуем в этот день; "missing" — жильё на эту ночь не указано */
@@ -53,6 +56,8 @@ export function DayCard({
   isCurrent,
   isPast,
   defaultExpanded = false,
+  onExpandedChange,
+  onWalk,
   canEdit = true,
   night,
   onOpenPlace,
@@ -129,11 +134,11 @@ export function DayCard({
   const contentId = `day-card-content-${day.id}`;
 
   return (
-    <div className="relative pl-8">
+    <div className="relative sm:pl-8">
       {/* Станция на нити маршрута: прошедший день залит, сегодняшний пульсирует, будущий контурный */}
       <span
         className={cn(
-          "absolute left-0 top-4 z-10 size-6 rounded-full grid place-items-center text-[10px] font-bold border-2 border-background",
+          "absolute left-0 top-4 z-10 size-6 rounded-full hidden sm:grid place-items-center text-[10px] font-bold border-2 border-background",
           isCurrent ? "text-white" : isPast ? "text-white/90" : "bg-card text-muted-foreground border-border"
         )}
         style={(isPast || isCurrent) ? { background: accent } : undefined}
@@ -144,7 +149,7 @@ export function DayCard({
       {isCurrent && !reduceMotion && (
         <motion.span
           aria-hidden="true"
-          className="absolute -left-1 top-3 z-0 size-8 rounded-full border-2"
+          className="absolute -left-1 top-3 z-0 size-8 hidden sm:block rounded-full border-2"
           style={{ borderColor: accent }}
           animate={{ scale: [1, 1.5], opacity: [0.6, 0] }}
           transition={{ duration: 1.8, repeat: Infinity, ease: "easeOut" }}
@@ -158,7 +163,10 @@ export function DayCard({
           type="button"
           aria-expanded={expanded}
           aria-controls={contentId}
-          onClick={() => setExpanded((v) => !v)}
+          onClick={() => {
+            setExpanded(!expanded);
+            onExpandedChange?.(!expanded);
+          }}
           className="w-full flex items-start gap-2 p-3.5 hover:bg-accent/40 transition-colors text-left active:bg-accent/60"
         >
           <span className="min-w-0 flex-1">
@@ -184,7 +192,7 @@ export function DayCard({
                 >
                   {title !== day.city && <span className="opacity-50 mr-1" aria-hidden="true">·</span>}
                   ≈{moneyWhole(sym, plannedTotal)}
-                  {plannedPerPerson > 0 && <span className="opacity-80"> · {moneyWhole(sym, plannedPerPerson)}/чел</span>}
+                  {participantsCount > 1 && plannedPerPerson > 0 && <span className="opacity-80"> · {moneyWhole(sym, plannedPerPerson)}/чел</span>}
                 </span>
               )}
             </span>
@@ -201,10 +209,10 @@ export function DayCard({
             )}
           </span>
           <span className="shrink-0 flex items-center gap-1 pt-0.5">
-            <span className={cn("text-xs font-medium tabular-nums", allDone ? "text-green-600 dark:text-green-400" : "text-muted-foreground")}>
+            {day.places.length > 0 && <span className={cn("text-xs font-medium tabular-nums", allDone ? "text-green-600 dark:text-green-400" : "text-muted-foreground")}>
               {visited}/{day.places.length}
-            </span>
-            <motion.span animate={{ rotate: expanded ? 180 : 0 }} transition={{ duration: 0.2 }}>
+            </span>}
+            <motion.span animate={{ rotate: expanded ? 180 : 0 }} transition={{ duration: reduceMotion ? 0 : 0.2 }}>
               <ChevronDown className="size-4 text-muted-foreground" aria-hidden="true" />
             </motion.span>
           </span>
@@ -217,7 +225,7 @@ export function DayCard({
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: "auto", opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.2 }}
+              transition={{ duration: reduceMotion ? 0 : 0.2 }}
               className="overflow-hidden"
             >
               {/* Перфорация «билета» — день как талон маршрута */}
@@ -227,6 +235,9 @@ export function DayCard({
               </div>
 
               <div className="px-3 pb-3 pt-2 space-y-1.5">
+                {onWalk && day.places.length > 0 && (
+                  <WalkSummary places={sections.flatMap((s) => s.places)} number={day.dayNumber} onStart={onWalk} />
+                )}
                 {day.places.length === 0 && (
                   <p className="text-xs text-muted-foreground py-1">В этот день ещё нет мест</p>
                 )}

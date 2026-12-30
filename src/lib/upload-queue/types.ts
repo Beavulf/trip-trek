@@ -18,6 +18,8 @@ export interface JobMeta {
   userId: string;
   tripId: string;
   dayId: string | null;
+  /** В очередях старых версий кадры относились только ко дню. */
+  placeId?: string | null;
   name: string;
   /** Юзер нажал «Загрузить». Некоммиченные кадры — черновик выбора: сами не уходят */
   committed: boolean;
@@ -64,6 +66,8 @@ export interface Prepared {
  * load обязан возвращать только задания с блобами.
  */
 export interface JobStore {
+  /** Только резервное хранилище браузера в памяти выставляет false. */
+  persistent?: boolean;
   load(): Promise<StoredJob[]>;
   /** blobs передаются только при первой записи — метаданные потом обновляются дёшево */
   save(meta: JobMeta, blobs?: JobBlobs): Promise<void>;
@@ -109,6 +113,7 @@ export interface JobView {
   batchId: string;
   tripId: string;
   dayId: string | null;
+  placeId?: string | null;
   name: string;
   status: JobStatus;
   committed: boolean;
@@ -119,6 +124,8 @@ export interface JobView {
   permanent: boolean;
   /** Есть что отправлять повторно (у упавших на подготовке блоба нет) */
   canRetry: boolean;
+  /** Подготовленный кадр и его назначение действительно записаны на устройстве. */
+  saved: boolean;
   /** Номер ревизии — меняется при любой правке задания, для memo плиток */
   rev: number;
 }

@@ -34,7 +34,9 @@ interface TripState {
   // мгновенным. Транзиентное (не в persist): после перезагрузки страницы карта
   // честно строится заново при первом заходе.
   mapEverOpened: boolean;
-  setActiveTab: (t: TripTab) => void;
+  // Возврат через навигацию отличается от ссылки на конкретный день или раздел.
+  resumeTab: boolean;
+  setActiveTab: (t: TripTab, resume?: boolean) => void;
   // Шит быстрого добавления (FAB) и менеджер фоновой загрузки фото. Живут в сторе, а не в
   // состоянии оболочки: открыть их надо из тостов и плашки загрузки (транзиентное, не в persist)
   quickAddOpen: boolean;
@@ -105,8 +107,9 @@ export const useTripStore = create<TripState>()(
       feedbackId: null,
       openFeedback: (id) => set({ feedbackOpen: true, feedbackId: id ?? null }),
       setFeedbackOpen: (v) => set((st) => (st.feedbackOpen === v ? st : { feedbackOpen: v, feedbackId: v ? st.feedbackId : null })),
-      setActiveTab: (t) =>
-        set((s) => ({ activeTab: t, mapEverOpened: s.mapEverOpened || t === "map" })),
+      resumeTab: false,
+      setActiveTab: (t, resumeTab = false) =>
+        set((s) => ({ activeTab: t, resumeTab, mapEverOpened: s.mapEverOpened || t === "map" })),
       currentUserId: null,
       setCurrentUserId: (id) => set({ currentUserId: id }),
       selectedDay: null,
@@ -136,7 +139,7 @@ export const useTripStore = create<TripState>()(
       setRestView: (v) => set({ restView: v }),
       budgetView: "summary",
       setBudgetView: (v) => set({ budgetView: v }),
-      openBudget: (v) => set({ activeTab: "budget", budgetView: v }),
+      openBudget: (v) => set({ activeTab: "budget", budgetView: v, resumeTab: false }),
       budgetAddOpen: false,
       setBudgetAddOpen: (v) => set({ budgetAddOpen: v }),
       infoView: null,

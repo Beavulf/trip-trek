@@ -3,6 +3,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
 import { useState, useEffect, ReactNode } from "react";
+import { MotionConfig } from "framer-motion";
 import { SiteStatusLayer } from "@/components/site-status";
 
 export function Providers({ children }: { children: ReactNode }) {
@@ -39,8 +40,10 @@ export function Providers({ children }: { children: ReactNode }) {
   return (
     <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange>
       <QueryClientProvider client={client}>
-        {children}
-        <SiteStatusLayer />
+        <MotionConfig reducedMotion="user">
+          {children}
+          <SiteStatusLayer />
+        </MotionConfig>
       </QueryClientProvider>
     </ThemeProvider>
   );

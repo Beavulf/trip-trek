@@ -32,6 +32,23 @@ export function makeIcon(category: string, status: string, emoji: string) {
   return icon;
 }
 
+// Порядковый номер связывает карточку прогулки с точкой. Запрашиваем только
+// номера текущего дня. Строки из поездки в HTML метки не попадают.
+export function makeWalkIcon(index: number, active: boolean, visited: boolean) {
+  const key = `walk:${index}:${active}:${visited}`;
+  const cached = pinIconCache.get(key);
+  if (cached) return cached;
+  const color = active ? "#c2410c" : visited ? "#047857" : "#334155";
+  const icon = L.divIcon({
+    className: "trip-pin",
+    html: `<div class="trip-pin-pin" style="background:${color};color:white"><span style="font-size:13px;font-weight:700">${index + 1}</span></div>`,
+    iconSize: [32, 32],
+    iconAnchor: [16, 32],
+  });
+  pinIconCache.set(key, icon);
+  return icon;
+}
+
 // Фото-пин (круглая миниатюра) — безопасный HTML
 export function makePhotoIcon(thumbUrl: string) {
   const cached = photoIconCache.get(thumbUrl);

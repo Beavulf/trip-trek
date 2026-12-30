@@ -21,6 +21,7 @@ import {
   Users,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
+import { SessionError } from "@/components/auth/session-error";
 import { useAdminStats } from "@/hooks/use-admin-stats";
 import { UserAvatar } from "@/components/trip/user-avatar";
 import { cn } from "@/lib/utils";
@@ -63,7 +64,7 @@ function ThemeToggle() {
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { data: session, status } = useAuth();
+  const { data: session, status, sessionError, retrySession } = useAuth();
 
   const userId = session?.user?.id || "";
   const isAdmin = session?.user?.isAdmin === true;
@@ -75,6 +76,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     if (status === "unauthenticated") router.push("/login");
   }, [status, router]);
 
+  if (sessionError) return <SessionError onRetry={retrySession} />;
   if (status === "loading" || status === "unauthenticated" || !userId) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">

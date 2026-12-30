@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
+import { publish } from "@/lib/ws-bus";
+import { withTripMembers } from "@/lib/trip-members";
 import { requireTripEditor, requireTripOwner } from "@/lib/api-auth";
 import { isShareExpired, parseExpiryDays, shareExpiryFromDays } from "@/lib/public-share";
 
@@ -65,9 +67,9 @@ export async function POST(req: NextRequest) {
     allowDownload?: boolean;
     expiresInDays?: number | null;
   };
-  const tripId = body.tripId || "";
+  const tripId = typeof body?.tripId === "string" ? body.tripId : "";
   if (!tripId) return NextResponse.json({ error: "tripId required" }, { status: 400 });
-  const { response } = await requireTripOwner(req, tripId);
+  const { user, response } = await requireTripOwner(req, tripId);
   if (response) return response;
 
   const hasEnabled = typeof body.enabled === "boolean";
@@ -90,20 +92,16 @@ export async function POST(req: NextRequest) {
   if (hasExpiry) data.shareExpiresAt = expiryDays === null ? null : shareExpiryFromDays(expiryDays!);
   if (hasEnabled) data.shareEnabled = body.enabled;
   if (hasAllowDownload) data.shareAllowDownload = body.allowDownload;
-  if (body.enabled) {
-    // Включение: переиспользуем существующий токен, rotate — только свежий.
-    // Токен живёт пока выключен (вернул ссылку — тот же адрес), rotate отзывает.
-    const existing = await db.trip.findUnique({
-      where: { id: tripId },
-      select: { shareToken: true },
-    });
-    if (body.rotate || !existing?.shareToken) data.shareToken = newShareToken();
-  }
-
-  const trip = await db.trip.update({
-    where: { id: tripId },
-    data,
-    select: SHARE_SELECT,
+  const trip = await withTripMembers(tripId, async (tx, members) => {
+    if (!members.some((m) => m.userId === user.id && m.role === "owner")) return null;
+    if (body.enabled === true) {
+      // После отключения можно вернуть прежний адрес. Явная смена отзывает его навсегда.
+      const existing = await tx.trip.findUnique({ where: { id: tripId }, select: { shareToken: true } });
+      if (body.rotate === true || !existing?.shareToken) data.shareToken = newShareToken();
+    }
+    return tx.trip.update({ where: { id: tripId }, data, select: SHARE_SELECT });
   });
+  if (!trip) return NextResponse.json({ error: "Настройки ссылки доступны владельцу" }, { status: 403 });
+  publish(tripId, "share:updated");
   return NextResponse.json(shareState(trip));
 }

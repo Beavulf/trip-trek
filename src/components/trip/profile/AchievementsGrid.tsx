@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { motion } from "framer-motion";
 import { Crown, Heart, Lock, Stamp } from "lucide-react";
 import { cn, plural } from "@/lib/utils";
 import { MobileBottomSheet } from "../mobile-bottom-sheet";
@@ -131,10 +130,7 @@ export function AchievementsGrid({ profile, onOpenPremium, onOpenSupport }: Achi
   const selectedData = selected ? withProgress.find((a) => a.label === selected) : null;
 
   return (
-    <motion.section
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.1 }}
+    <section
       className="rounded-2xl bg-card border border-border overflow-hidden"
     >
       <div className="px-4 py-3 border-b border-border flex items-center gap-2">
@@ -175,13 +171,10 @@ export function AchievementsGrid({ profile, onOpenPremium, onOpenSupport }: Achi
       {/* 3 колонки на узких экранах: в 4 колонках подписи («Исследователь», «Первое путешествие») рвались
           посреди слова или обрезались многоточием, а кегль 10px был трудночитаем */}
       <div className="p-3 grid grid-cols-3 min-[480px]:grid-cols-4 sm:grid-cols-6 gap-1.5">
-        {withProgress.map((a, i) => (
-          <motion.button
+        {withProgress.map((a) => (
+          <button
             key={a.label}
             type="button"
-            initial={{ scale: 0.8, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            transition={{ delay: 0.15 + i * 0.02 }}
             onClick={() => setSelected(a.label)}
             aria-label={`${a.label}: ${a.unlocked ? "получено" : a.progress ? `${a.progress.pct}%` : "не получено"}`}
             className={cn(
@@ -200,7 +193,7 @@ export function AchievementsGrid({ profile, onOpenPremium, onOpenSupport }: Achi
             >
               {a.label}
             </div>
-          </motion.button>
+          </button>
         ))}
       </div>
 
@@ -213,7 +206,7 @@ export function AchievementsGrid({ profile, onOpenPremium, onOpenSupport }: Achi
           onOpenSupport={onOpenSupport}
         />
       )}
-    </motion.section>
+    </section>
   );
 }
 

@@ -26,9 +26,9 @@ const PAGE = 40;
 
 const SCOPES: { value: ExpenseScope; label: string }[] = [
   { value: "all", label: "Все" },
-  { value: "owe", label: "Должен(на) я" },
-  { value: "involved", label: "Меня касаются" },
-  { value: "paid", label: "Платил(а) я" },
+  { value: "owe", label: "Мой долг" },
+  { value: "involved", label: "Участвую" },
+  { value: "paid", label: "Мои оплаты" },
 ];
 
 function ExpenseRow({ e, model, linked, onOpen }: { e: SplitExpenseDTO; model: GroupModel; linked: Map<string, PaymentLink[]>; onOpen: (e: SplitExpenseDTO) => void }) {
@@ -55,11 +55,12 @@ function ExpenseRow({ e, model, linked, onOpen }: { e: SplitExpenseDTO; model: G
         {cat.emoji}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium truncate">{e.description}</span>
+        <span className="line-clamp-2 text-sm font-medium [overflow-wrap:anywhere]">{e.description}</span>
         <span className="flex items-center gap-1 text-[11px] text-muted-foreground truncate">
           {payer && <MemberAvatar member={payer} className="size-3.5" />}
           <span className="truncate">
-            {payer?.id === group.myMemberId ? "Я заплатил(а)" : `${payer?.name ?? "Бывший участник"} заплатил(а)`}
+            <span className="sr-only">Плательщик </span>
+            {payer?.id === group.myMemberId ? "Я" : (payer?.name ?? "Бывший участник")}
             {sharers > 1 && ` · на ${sharers}`}
             {e.originalCurrency && e.originalAmountCents ? ` · ${formatCents(e.originalAmountCents, e.originalCurrency)}` : ""}
           </span>
@@ -70,7 +71,7 @@ function ExpenseRow({ e, model, linked, onOpen }: { e: SplitExpenseDTO; model: G
         <span className="block text-sm font-semibold tabular-nums">{formatCents(e.amountCents, group.currency)}</span>
         {(() => {
           // Подпись под суммой: что это значит лично для меня и закрыто ли переводом за эту трату
-          let text = "тебя нет";
+          let text = "без тебя";
           let tone = "text-muted-foreground";
           if (saving) text = "Сохраняется…";
           else if (stake.kind === "lent" && settle.kind === "lent") {
@@ -115,7 +116,7 @@ export function ExpensesTab({
 
   const linked = useMemo(() => paymentsByExpense(model.payments), [model.payments]);
   const filtered = useMemo(() => filterExpenses(model.expenses, filter, group.myMemberId, linked), [model.expenses, filter, group.myMemberId, linked]);
-  const shown = filtered.slice(0, limit);
+  const shown = useMemo(() => filtered.slice(0, limit), [filtered, limit]);
   const days = useMemo(() => groupExpensesByDay(shown, today), [shown, today]);
   const usedCategories = useMemo(() => [...new Set(model.expenses.map((e) => categoryOf(e.category)))], [model.expenses]);
 
@@ -156,7 +157,7 @@ export function ExpensesTab({
             </button>
           )}
         </div>
-        <div className="flex gap-1.5 overflow-x-auto no-scrollbar -mx-1 px-1">
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Какие траты показать">
           {SCOPES.map((s) => (
             <button
               key={s.value}
@@ -164,7 +165,7 @@ export function ExpensesTab({
               aria-pressed={filter.scope === s.value}
               onClick={() => patch({ scope: s.value })}
               className={cn(
-                "shrink-0 min-h-9 px-3 rounded-full text-xs font-medium border transition-colors active:scale-95",
+                "shrink-0 min-h-10 px-2 min-[380px]:px-3 rounded-full text-xs font-medium border transition-colors active:scale-95",
                 filter.scope === s.value ? "bg-primary text-primary-foreground border-primary" : "bg-secondary text-muted-foreground border-border hover:text-foreground"
               )}
             >
@@ -178,7 +179,7 @@ export function ExpensesTab({
               aria-pressed={filter.category !== null}
               onClick={() => setCategoryOpen(true)}
               className={cn(
-                "shrink-0 inline-flex items-center gap-1 min-h-9 px-3 rounded-full text-xs font-medium border transition-colors active:scale-95",
+                "shrink-0 inline-flex items-center gap-1 min-h-10 px-3 rounded-full text-xs font-medium border transition-colors active:scale-95",
                 filter.category ? "bg-primary text-primary-foreground border-primary" : "bg-secondary text-muted-foreground border-border hover:text-foreground"
               )}
             >

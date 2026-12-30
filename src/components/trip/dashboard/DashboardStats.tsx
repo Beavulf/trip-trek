@@ -1,124 +1,99 @@
 "use client";
 
-import { motion } from "framer-motion";
-import { Camera, Coffee, MapPin, TrendingDown, Wallet } from "lucide-react";
-import { type TripSummary } from "@/lib/types";
-import { cn, fmtMoney } from "@/lib/utils";
+import { Camera, ChevronRight, Coffee, MapPin, Rss, Users, Wallet } from "lucide-react";
+import type { OverviewPeriod } from "./dashboard-plan";
+import type { TripSummary } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { currencySymbol } from "@/lib/currencies";
 import { useTripStore } from "@/lib/trip-store";
-import { AnimatedNumber } from "../budget/AnimatedNumber";
+import { budgetMeter, moneyExact, moneyWhole } from "@/lib/budget";
 
 interface DashboardStatsProps {
   trip: TripSummary;
-  /** Сколько дней осталось (0 — не показываем темп трат) */
-  daysRemaining: number;
+  period: OverviewPeriod;
+  onOpenRoute: () => void;
 }
 
-/**
- * Статы Обзора: бюджет — крупно и тапабельно, рядом три счётчика.
- * Погода и обратный отсчёт живут в hero, чтобы каждая цифра встречалась один раз.
- */
-export function DashboardStats({ trip, daysRemaining }: DashboardStatsProps) {
-  const { setActiveTab, openBudget, setRestView } = useTripStore();
+export function DashboardStats({ trip, period, onOpenRoute }: DashboardStatsProps) {
+  const { phase, paceDays: daysRemaining } = period;
+  const setActiveTab = useTripStore((s) => s.setActiveTab);
+  const openBudget = useTripStore((s) => s.openBudget);
+  const setRestView = useTripStore((s) => s.setRestView);
   const sym = currencySymbol(trip.settings.currency);
   const budget = trip.settings.totalBudget;
-  const hasBudget = budget > 0;
-  const budgetPct = hasBudget ? Math.min(100, (trip.totalSpent / budget) * 100) : 0;
-  const showPace = hasBudget && daysRemaining >= 1 && trip.remainingBudget > 0;
+  const meter = budgetMeter(trip.totalSpent, budget);
+  const hasBudget = meter.state !== "none";
+  const showPace = daysRemaining > 0 && meter.remaining > 0;
+  const overspent = meter.state === "over";
 
   return (
-    <div className="grid grid-cols-3 lg:grid-cols-5 gap-3">
+    <section aria-label="Сводка поездки" className="divide-y rounded-2xl border bg-card">
       <button
         type="button"
         onClick={() => openBudget("summary")}
-        className="col-span-3 lg:col-span-2 rounded-2xl bg-card border border-border p-4 text-left hover:shadow-lg card-hover group active:scale-[0.99]"
+        className="group w-full rounded-t-2xl p-4 text-left tabular-nums transition-colors hover:bg-muted/40 sm:p-5"
       >
-        <div className="flex items-center justify-between mb-2">
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Wallet className="size-4" /> Бюджет
-          </div>
-          <TrendingDown className="size-4 text-muted-foreground group-hover:translate-x-1 transition-transform" />
-        </div>
-        <div className="flex items-end gap-2">
-          {/* Сумма «доезжает» до значения — при загрузке Обзора не прыгает (как в шапке бюджета) */}
-          <span className="text-3xl font-bold leading-none tabular-nums">
-            <AnimatedNumber value={trip.totalSpent} format={(v) => `${sym}${Math.round(v)}`} />
-          </span>
-          {hasBudget && <span className="text-sm text-muted-foreground mb-0.5">/ {sym}{fmtMoney(budget)}</span>}
-        </div>
+        <span className="flex items-center gap-2 text-sm font-medium">
+          <Wallet className="size-4 text-primary" aria-hidden /> Бюджет
+          <ChevronRight className="ml-auto size-4 text-muted-foreground group-hover:text-primary" aria-hidden />
+        </span>
+        <span className="my-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span className="sr-only">Потрачено</span>
+          <span className="text-[1.75rem] font-bold leading-tight tracking-tight">{moneyWhole(sym, trip.totalSpent)}</span>
+          {hasBudget && <span className="text-sm text-muted-foreground">из {moneyWhole(sym, budget)}</span>}
+        </span>
         {hasBudget ? (
           <>
-            <div className="mt-2.5 h-2 rounded-full bg-muted overflow-hidden">
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{ width: `${budgetPct}%` }}
-                transition={{ duration: 0.8, ease: "easeOut" }}
-                className="h-full rounded-full bg-gradient-to-r from-orange-500 to-rose-500"
-              />
-            </div>
-            <div className="flex items-center justify-between mt-1.5 text-xs text-muted-foreground">
-              <span className={cn(trip.remainingBudget < 0 && "text-red-500 font-medium")}>
-                {trip.remainingBudget >= 0
-                  ? `Остаток ${sym}${trip.remainingBudget.toFixed(0)}`
-                  : `Перерасход ${sym}${Math.abs(trip.remainingBudget).toFixed(0)}`}
+            <span className="block h-1.5 overflow-hidden rounded-full bg-muted">
+              <span className={cn("block h-full rounded-full motion-safe:transition-[width]", overspent ? "bg-destructive" : "bg-primary")}
+                style={{ width: Math.min(100, meter.percent) + "%" }} />
+            </span>
+            <span className="mt-2 flex flex-wrap justify-between gap-1 text-xs text-muted-foreground">
+              <span className={cn(overspent && "font-medium text-destructive")}>
+                {overspent ? "Перерасход " + moneyExact(sym, meter.overBy) : "Осталось " + moneyWhole(sym, meter.remaining)}
               </span>
-              {showPace && (
-                <span>≈ {sym}{Math.ceil(trip.remainingBudget / daysRemaining)} в день</span>
-              )}
-            </div>
+              {showPace && <span>≈ {moneyWhole(sym, meter.remaining / daysRemaining)} в день</span>}
+            </span>
           </>
         ) : (
-          <div className="mt-2 text-xs text-muted-foreground">Бюджет не задан — задать →</div>
+          <span className="block text-xs text-muted-foreground">Лимит расходов не задан</span>
         )}
       </button>
 
-      <StatCard
-        icon={<MapPin className="size-5" />}
-        value={<AnimatedNumber value={trip.visitedPlaces} format={(v) => String(Math.round(v))} />}
-        label={`из ${trip.totalPlaces} мест`}
-        color="#f97316"
-        onClick={() => setActiveTab("itinerary")}
-      />
-      <StatCard
-        icon={<Camera className="size-5" />}
-        value={<AnimatedNumber value={trip.totalPhotos} format={(v) => String(Math.round(v))} />}
-        label="Фото"
-        color="#06b6d4"
-        onClick={() => setActiveTab("gallery")}
-      />
-      {/* Быстрый поиск кафе/баров рядом — сразу открывает вкладку Chill → «Рядом» */}
-      <StatCard
-        icon={<Coffee className="size-5" />}
-        value="Рядом"
-        label="кафе и бары"
-        color="#ef4444"
-        onClick={() => {
-          setRestView("nearby");
-          setActiveTab("rest");
-        }}
-      />
-    </div>
-  );
-}
-
-function StatCard({ icon, value, label, color, onClick }: { icon: React.ReactNode; value: React.ReactNode; label: string; color: string; onClick?: () => void }) {
-  return (
-    <motion.button
-      onClick={onClick}
-      whileTap={{ scale: 0.96 }}
-      className="rounded-2xl bg-card border border-border p-4 text-left card-hover hover:border-primary/30 relative overflow-hidden"
-    >
-      <div
-        className="absolute -top-4 -right-4 size-14 rounded-full opacity-10 blur-xl"
-        style={{ background: color }}
-      />
-      <div className="relative">
-        <div className="size-9 rounded-xl grid place-items-center mb-2" style={{ background: `${color}22`, color }}>
-          {icon}
-        </div>
-        <div className="text-2xl font-bold leading-none tabular-nums">{value}</div>
-        <div className="text-xs text-muted-foreground mt-1">{label}</div>
+      <div className="grid grid-cols-3 divide-x py-3">
+        <button type="button" className="flex flex-col items-center gap-1 px-1 text-sm hover:text-primary" onClick={onOpenRoute}>
+          <MapPin className="size-[18px] text-primary" aria-hidden />
+          <span className="font-semibold tabular-nums">{trip.totalPlaces ? `${trip.visitedPlaces}/${trip.totalPlaces}` : "Маршрут"}</span>
+          <span className="text-xs text-muted-foreground">{trip.totalPlaces ? "Посещено" : "Нет мест"}</span>
+        </button>
+        <button type="button" className="flex flex-col items-center gap-1 px-1 text-sm hover:text-primary" onClick={() => setActiveTab("gallery")}>
+          <Camera className="size-[18px] text-primary" aria-hidden />
+          <span className="font-semibold tabular-nums">{trip.totalPhotos}</span>
+          <span className="text-xs text-muted-foreground">Фото</span>
+        </button>
+        {phase === "during" ? (
+          <button type="button" className="flex flex-col items-center gap-1 px-1 text-sm hover:text-primary"
+            onClick={() => { setRestView("nearby"); setActiveTab("rest"); }}>
+            <Coffee className="size-[18px] text-primary" aria-hidden />
+            <span className="font-semibold">Рядом</span>
+            <span className="text-xs text-muted-foreground">Кафе и бары</span>
+          </button>
+        ) : phase === "before" ? (
+          <button type="button" className="flex flex-col items-center gap-1 px-1 text-sm hover:text-primary"
+            onClick={() => setActiveTab("board")}>
+            <Users className="size-[18px] text-primary" aria-hidden />
+            <span className="font-semibold tabular-nums">{trip.participants.length}</span>
+            <span className="text-xs text-muted-foreground">Общий чат</span>
+          </button>
+        ) : (
+          <button type="button" className="flex flex-col items-center gap-1 px-1 text-sm hover:text-primary"
+            onClick={() => setActiveTab("timeline")}>
+            <Rss className="size-[18px] text-primary" aria-hidden />
+            <span className="font-semibold">Лента</span>
+            <span className="text-xs text-muted-foreground">По дням</span>
+          </button>
+        )}
       </div>
-    </motion.button>
+    </section>
   );
 }

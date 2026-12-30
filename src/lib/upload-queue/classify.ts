@@ -30,11 +30,17 @@ export function classifyUploadResponse(
   retryAfter?: string | null,
   now = Date.now()
 ): UploadOutcome {
-  if (status >= 200 && status < 300) return { kind: "ok", photo: body };
+  if (status >= 200 && status < 300) {
+    if (body && typeof body === "object" && "id" in body && typeof body.id === "string" && body.id) {
+      return { kind: "ok", photo: body };
+    }
+    return { kind: "retry", message: "Сервер не подтвердил загрузку фото" };
+  }
 
   // 409 = «этот кадр уже в поездке». Бывает и когда первая попытка дошла до сервера,
   // а ответ потерялся по дороге: для юзера это успех, а не ошибка
-  if (status === 409) return { kind: "duplicate" };
+  if (status === 409 && body && typeof body === "object" && "duplicateOf" in body &&
+      typeof body.duplicateOf === "string" && body.duplicateOf) return { kind: "duplicate" };
 
   if (status === 401) return { kind: "auth", message: errorText(body, "Войдите снова") };
 

@@ -7,48 +7,45 @@ import { db } from "../src/lib/db";
 import { TripRooms } from "./rooms";
 
 export function setupSocketHandlers(io: Server, rooms: TripRooms): void {
+  io.of("/").adapter.on("leave-room", (room: string, id: string) => {
+    if (room.startsWith("trip:")) rooms.leave(room.slice(5), id);
+  });
   io.on("connection", (socket: Socket) => {
     const userId = socket.data.userId as string;
     console.log(`[WS] Client connected: ${socket.id} (user ${userId})`);
 
-    // Кэш членства в рамках сокета: положительный результат кэшируется,
-    // отрицательный — нет (участник мог только что присоединиться по инвайту)
-    const memberOf = new Map<string, Promise<boolean>>();
-    const checkMembership = (tripId: string): Promise<boolean> => {
-      let p = memberOf.get(tripId);
-      if (!p) {
-        p = db.tripMember
-          .findUnique({
-            where: { tripId_userId: { tripId, userId } },
-            select: { id: true },
-          })
-          .then((m) => {
-            const ok = !!m;
-            if (!ok) memberOf.delete(tripId);
-            return ok;
-          })
-          .catch(() => false);
-        memberOf.set(tripId, p);
-      }
-      return p;
-    };
-
-    // Входящая полезная нагрузка ненадёжна по умолчанию — валидируем типы
+    // Храним только незавершённые попытки, никакого кэша положительных ответов.
+    // leave и принудительное исключение отменяют и вход, пока БД отвечает.
+    const pending = new Set<string>();
+    socket.data.pendingTripJoins = pending;
     socket.on("trip:join", async (tripId: unknown) => {
-      if (typeof tripId !== "string" || tripId.length === 0 || !(await checkMembership(tripId))) {
-        socket.emit("trip:error", { error: "not a member" });
-        return;
+      if (typeof tripId !== "string" || !tripId || tripId.length > 128) return;
+      if (pending.has(tripId)) return;
+      pending.add(tripId);
+      try {
+        const membership = await db.tripMember.findUnique({
+          where: { tripId_userId: { tripId, userId } }, select: { role: true },
+        });
+        if (!socket.connected || !pending.has(tripId)) return;
+        if (!membership) {
+          socket.leave(`trip:${tripId}`);
+          socket.emit("trip:error", { tripId, error: "not a member" });
+          return;
+        }
+        socket.join(`trip:${tripId}`);
+        rooms.join(tripId, socket.id);
+        socket.emit("trip:ready", { tripId, role: membership.role });
+      } catch {
+        if (pending.has(tripId)) socket.emit("trip:error", { tripId, error: "unavailable" });
+      } finally {
+        pending.delete(tripId);
       }
-      socket.join(`trip:${tripId}`);
-      rooms.join(tripId, socket.id);
-      console.log(`[WS] ${socket.id} joined trip:${tripId} (${rooms.getRoomSize(tripId)} users)`);
     });
 
-    // Leave trip room
     socket.on("trip:leave", (tripId: unknown) => {
       if (typeof tripId !== "string") return;
+      pending.delete(tripId);
       socket.leave(`trip:${tripId}`);
-      rooms.leave(tripId, socket.id);
     });
 
     // «Сочтёмся»: комнаты групп `group:<id>`. Хаб подписывается на все свои группы разом, экран группы — на одну.
@@ -74,18 +71,21 @@ export function setupSocketHandlers(io: Server, rooms: TripRooms): void {
       for (const id of ids) if (typeof id === "string") socket.leave(`group:${id}`);
     });
 
-    // «Печатает…» в чате: ретрансляция в комнату БЕЗ отправителя (socket.to),
-    // только участникам той же поездки. userName приходит от клиента —
-    // обрезаем: это лишь подпись в тосте, а не поле данных.
+    // Имя и право писать берём из текущего членства, а не из события клиента.
+    let lastTyping = 0;
     socket.on("board:typing", async (data: unknown) => {
-      const d = data as { tripId?: unknown; userName?: unknown } | null;
-      if (typeof d?.tripId !== "string" || !(await checkMembership(d.tripId))) return;
-      socket.to(`trip:${d.tripId}`).emit("board:typing", {
-        tripId: d.tripId,
-        userName:
-          typeof d.userName === "string" && d.userName
-            ? d.userName.slice(0, 32)
-            : "Кто-то",
+      const tripId = (data as { tripId?: unknown } | null)?.tripId;
+      if (typeof tripId !== "string" || !socket.rooms.has(`trip:${tripId}`)) return;
+      const now = Date.now();
+      if (now - lastTyping < 1000) return;
+      lastTyping = now;
+      const author = await db.tripMember.findUnique({
+        where: { tripId_userId: { tripId, userId } },
+        select: { displayName: true, role: true },
+      }).catch(() => null);
+      if (!author || author.role === "viewer" || !socket.rooms.has(`trip:${tripId}`)) return;
+      socket.to(`trip:${tripId}`).emit("board:typing", {
+        tripId, userName: author.displayName.slice(0, 32) || "Кто-то",
       });
     });
 

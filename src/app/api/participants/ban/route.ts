@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { Prisma } from "@prisma/client";
-import { requireTripMember, requireUser } from "@/lib/api-auth";
+import { requireUser } from "@/lib/api-auth";
 import { notifyUser } from "@/lib/notify";
-import { evictUserFromTrip } from "@/lib/ws-bus";
+import { withTripMembers } from "@/lib/trip-members";
+import { evictUserFromTrip, publish } from "@/lib/ws-bus";
 import { userRateLimit } from "@/lib/rate-limit";
 
 // Бан пользователя в поездке силами ВЛАДЕЛЬЦА (например, утёкла ссылка-приглашение).
@@ -18,7 +19,7 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json().catch(() => ({}));
   const { tripId, userId, reason } = body as { tripId?: string; userId?: string; reason?: string };
-  if (!tripId || !userId) return NextResponse.json({ error: "tripId и userId обязательны" }, { status: 400 });
+  if (typeof tripId !== "string" || !tripId || typeof userId !== "string" || !userId || (reason != null && typeof reason !== "string")) return NextResponse.json({ error: "tripId и userId обязательны" }, { status: 400 });
 
   // Только владелец поездки может банить
   const callerMembership = await db.tripMember.findUnique({
@@ -37,10 +38,19 @@ export async function POST(req: NextRequest) {
   ]);
   if (!trip || !target) return NextResponse.json({ error: "Поездка или пользователь не найдены" }, { status: 404 });
 
+  let removedMember: boolean;
   try {
-    await db.tripBan.create({
-      data: { tripId, userId, reason: reason?.slice(0, 300) || null, createdBy: user!.id },
+    const result = await withTripMembers(tripId, async (tx, members) => {
+      if (!members.some((m) => m.userId === user.id && m.role === "owner")) {
+        return NextResponse.json({ error: "Блокировать может только владелец поездки" }, { status: 403 });
+      }
+      await tx.tripBan.create({
+        data: { tripId, userId, reason: reason?.slice(0, 300) || null, createdBy: user.id },
+      });
+      return (await tx.tripMember.deleteMany({ where: { tripId, userId, role: { not: "owner" } } })).count > 0;
     });
+    if (result instanceof NextResponse) return result;
+    removedMember = result;
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
       return NextResponse.json({ error: "Этот пользователь уже заблокирован" }, { status: 409 });
@@ -48,12 +58,8 @@ export async function POST(req: NextRequest) {
     throw e;
   }
 
-  // Состоящего участника выгоняем
-  const member = await db.tripMember.findUnique({ where: { tripId_userId: { tripId, userId } } });
-  if (member) {
-    await db.tripMember.delete({ where: { id: member.id } });
-    void evictUserFromTrip(tripId, userId);
-  }
+  if (removedMember) await evictUserFromTrip(tripId, userId);
+  publish(tripId, "trip:updated", { membershipChanged: true });
 
   await notifyUser(userId, {
     type: "member_banned",
@@ -61,7 +67,7 @@ export async function POST(req: NextRequest) {
     body: reason ? `Причина: ${reason}` : "Вступить снова по ссылке не получится — свяжись с организатором.",
   });
 
-  return NextResponse.json({ ok: true, removedMember: Boolean(member) });
+  return NextResponse.json({ ok: true, removedMember });
 }
 
 export async function GET(req: NextRequest) {
@@ -112,6 +118,7 @@ export async function DELETE(req: NextRequest) {
   const trip = await db.trip.findUnique({ where: { id: tripId }, select: { title: true } });
   const removed = await db.tripBan.deleteMany({ where: { tripId, userId } });
   if (removed.count > 0) {
+    publish(tripId, "trip:updated", { membershipChanged: true });
     await notifyUser(userId, {
       type: "member_unbanned",
       title: `Вас разблокировали в поездке «${trip?.title || ""}»`,

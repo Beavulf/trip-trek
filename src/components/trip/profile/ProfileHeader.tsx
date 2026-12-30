@@ -1,6 +1,5 @@
 "use client";
 
-import { motion } from "framer-motion";
 import { ArrowRight, Crown, MapPin, Pencil, Plane } from "lucide-react";
 import { plural } from "@/lib/utils";
 import type { UserProfile } from "./types";
@@ -41,9 +40,7 @@ function MemberSinceStamp({ date }: { date: string }) {
 
 export function ProfileHeader({ profile, onEdit }: ProfileHeaderProps) {
   return (
-    <motion.section
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
+    <section
       className="rounded-3xl overflow-hidden border border-border bg-card shadow-sm"
       aria-label="Профиль"
     >
@@ -127,7 +124,7 @@ export function ProfileHeader({ profile, onEdit }: ProfileHeaderProps) {
           <Pencil className="size-4" /> Редактировать профиль
         </button>
       </div>
-    </motion.section>
+    </section>
   );
 }
 
@@ -138,64 +135,41 @@ export function PremiumCTA({ profile, onOpen }: { profile: UserProfile; onOpen: 
   const pct = Math.min(100, Math.round((used / Math.max(1, max)) * 100));
 
   return (
-    <motion.button
+    <button
       type="button"
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.03 }}
       onClick={onOpen}
-      className="w-full rounded-2xl bg-gradient-to-br from-amber-500 to-orange-500 p-4 text-left shadow-xl shadow-amber-500/20 outline-none focus-visible:ring-2 focus-visible:ring-amber-300 focus-visible:ring-offset-2 focus-visible:ring-offset-background transition-transform duration-150 ease-out active:scale-[0.98] motion-reduce:transition-none"
+      className="w-full rounded-2xl border border-border bg-card p-4 text-left hover:border-primary/60 transition-colors"
     >
       <div className="flex items-center gap-3">
-        <div className="size-12 rounded-2xl bg-white/20 backdrop-blur grid place-items-center shrink-0">
-          <Crown className="size-6 text-white" />
+        <div className="grid size-11 shrink-0 place-items-center rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-400">
+          <Crown className="size-5" />
         </div>
-        <div className="flex-1 min-w-0">
-          <div className="font-bold text-base text-white">TripTrek Premium</div>
-          <div className="text-xs text-white/80 mt-0.5">Безлимитные поездки и друзья в них</div>
+        <div className="min-w-0 flex-1">
+          <div className="font-bold">TripTrek Premium</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">Условия и лимиты поездок</div>
         </div>
-        <ArrowRight className="size-5 text-white shrink-0" />
+        <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
       </div>
-
-      {/* Живой лимит: поездки кончаются — карточка об этом честно говорит */}
-      <div className="mt-3 rounded-xl bg-black/15 px-3 py-2.5">
-        <div className="flex items-center justify-between text-[11px] font-medium text-white/90 tabular-nums">
-          <span>
-            Создано поездок: {used} из {max}
-          </span>
-          {used >= max ? (
-            <span className="font-bold">лимит достигнут</span>
-          ) : (
-            <span className="text-white/70">участников — до {profile.limits?.maxMembersPerTrip ?? 5}</span>
-          )}
+      <div className="mt-3 space-y-2 text-sm">
+        <div className="flex justify-between gap-2">
+          <span>Свои поездки</span>
+          <span className="font-semibold tabular-nums">{used} из {max}</span>
         </div>
-        <div className="mt-1.5 h-1.5 rounded-full bg-white/25 overflow-hidden">
-          <div className="h-full rounded-full bg-white transition-[width] duration-500 ease-out motion-reduce:transition-none" style={{ width: `${pct}%` }} />
+        <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+          <div className="h-full rounded-full bg-primary" style={{ width: `${pct}%` }} />
+        </div>
+        <div className="text-xs text-muted-foreground">
+          {used >= max ? "Достигнут лимит своего тарифа" : `До ${profile.limits?.maxMembersPerTrip ?? 5} участников в каждой поездке`}
         </div>
       </div>
-
-      <div className="flex items-center justify-between mt-3 pt-3 border-t border-white/20">
-        <div className="flex items-center gap-3 text-white/90 text-xs">
-          <span>✨ AI-фичи</span>
-          <span>✈️ ∞ поездок</span>
-          <span>👥 ∞ друзей</span>
-        </div>
-        <div className="text-right shrink-0">
-          <div className="text-[10px] text-white/70">от</div>
-          <div className="text-lg font-bold text-white leading-none">$5</div>
-        </div>
-      </div>
-    </motion.button>
+    </button>
   );
 }
 
 /** Карточка активного Premium */
 export function PremiumActiveCard({ profile }: { profile: UserProfile }) {
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.03 }}
+    <div
       className="rounded-2xl bg-gradient-to-br from-amber-500/20 to-orange-500/10 border-2 border-amber-500/40 p-4"
     >
       <div className="flex items-center gap-3">
@@ -221,6 +195,6 @@ export function PremiumActiveCard({ profile }: { profile: UserProfile }) {
           <div className="text-sm font-bold text-amber-600 dark:text-amber-400">Безлимит</div>
         </div>
       </div>
-    </motion.div>
+    </div>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation } from "@tanstack/react-query";
-import { getTripId } from "./trip-id";
+import { useCurrentTripId } from "./trip-id";
 import { localTodayKey } from "@/lib/lodging";
 
 // P1 #10: убран мёртвый invalidateQueries(["ai-summary"]) — нет useQuery с этим ключом,
@@ -25,9 +25,10 @@ export interface AISummaryParams {
 }
 
 export function useAISummary() {
+  const tripId = useCurrentTripId();
   return useMutation({
+    networkMode: "always",
     mutationFn: async ({ type, style, dayNumber }: AISummaryParams): Promise<AISummaryResult> => {
-      const tripId = getTripId();
       // P0 #2: без tripId — не зовём API (кнопки disabled в UI)
       if (!tripId) {
         throw new Error("Не выбрана поездка");

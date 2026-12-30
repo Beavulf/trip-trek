@@ -68,13 +68,10 @@ describe("PublicTripView: «Все фото» порциями", () => {
     expect(imgs[1]).not.toContain("aspect-ratio");
   });
 
-  it("анимацию входа (Reveal) получают только первые 12 кадров", () => {
-    // Reveal рисует opacity:0 в начальном состоянии; на странице есть и другие анимированные
-    // блоки (обложка, панель), поэтому сравниваем число их вхождений относительно друг друга
+  it("кадры доступны уже в HTML, без каскада анимаций при прокрутке", () => {
     const hidden = (n: number) =>
       (render(Array.from({ length: n }, (_, i) => photo(i))).match(/opacity:0/g) ?? []).length;
-    expect(hidden(12) - hidden(1)).toBe(11); // каждый кадр до 12-го добавляет свой Reveal
-    expect(hidden(30)).toBe(hidden(12)); // кадры после 12-го — без framer-motion
+    expect(hidden(30)).toBe(hidden(1));
   });
 
   it("счётчик галереи — от photosTotal из БД, а не от длины загруженного списка", () => {
@@ -156,6 +153,16 @@ describe("PublicTripView: слайдшоу и карта по дням", () => {
     expect(mapPart).toContain("Все дни");
     expect(mapPart).toContain(">Д1<");
     expect(mapPart).toContain(">Д2<");
+  });
+
+  it("доступ к скачиванию скрывает кнопки архива даже с фотографиями на странице", () => {
+    expect(render([photo(0)])).not.toContain("photos.zip");
+    expect(render([photo(0)], { allowDownload: true })).toContain("/p/t/photos.zip");
+  });
+
+  it("карта работает для альбома без маршрута, точки на экваторе не теряются", () => {
+    expect(render([photo(0, { lat: 0, lng: 14 })])).toContain("Карта путешествия");
+    expect(render([], { days: [dayWith(1, "Кито", [place("А", 0)])] })).toContain("Карта путешествия");
   });
 
   it("если на карте только один день — переключатель не нужен", () => {

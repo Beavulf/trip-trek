@@ -1,7 +1,7 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { getTripId, useCurrentTripId } from "./trip-id";
+import { queryOptions, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useCurrentTripId } from "./trip-id";
 
 // === Food Guide ===
 export interface FoodItem {
@@ -48,12 +48,11 @@ export interface FoodEditPayload {
 }
 
 // enabled !!tripId; throw on !ok — UI ловит в try/catch
-export function useFoods(city?: string) {
-  const tripId = useCurrentTripId();
+export function foodsOptions(tripId: string, city?: string) {
   const params = new URLSearchParams();
   if (tripId) params.set("tripId", tripId);
   if (city && city !== "all") params.set("city", city);
-  return useQuery<FoodItem[]>({
+  return queryOptions<FoodItem[]>({
     queryKey: ["foods", tripId, city],
     queryFn: async () => {
       if (!tripId) return [];
@@ -64,6 +63,11 @@ export function useFoods(city?: string) {
     },
     enabled: !!tripId,
   });
+}
+
+export function useFoods(city?: string) {
+  const tripId = useCurrentTripId();
+  return useQuery(foodsOptions(tripId, city));
 }
 
 export function useUpdateFood() {
@@ -86,13 +90,14 @@ export function useUpdateFood() {
 }
 
 export function useAddFood() {
+  const tripId = useCurrentTripId();
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (data: { name: string; nameCn?: string; description?: string; city: string; place?: string; price?: string; emoji?: string }) => {
       const r = await fetch("/api/foods", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...data, tripId: getTripId() }),
+        body: JSON.stringify({ ...data, tripId }),
       });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) {

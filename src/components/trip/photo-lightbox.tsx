@@ -43,7 +43,7 @@ interface PhotoLightboxProps {
   canDelete: (photo: Photo) => boolean;
   pendingDelete: boolean;
   /** Переключить избранное (оптимистично обновляет кэш в родителе) */
-  onToggleFavorite: (photo: Photo) => void;
+  onToggleFavorite?: (photo: Photo) => void;
   favoritePending: boolean;
   /** Скрыть фото от гостей публичной страницы / вернуть (автор или владелец) */
   onToggleHidden?: (photo: Photo) => void;
@@ -62,13 +62,36 @@ function relTime(ts: string): string {
   const d = new Date(ts);
   if (isNaN(d.getTime())) return "";
   const diffMin = Math.floor((Date.now() - d.getTime()) / 60000);
-  const hm = d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
   if (diffMin < 1) return "только что";
   if (diffMin < 60) return `${diffMin} мин назад`;
   if (diffMin < 24 * 60) return `${Math.floor(diffMin / 60)} ч назад`;
   const yest = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  if (d.toDateString() === yest.toDateString()) return `вчера, ${hm}`;
+  if (d.toDateString() === yest.toDateString()) return `вчера, ${d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`;
   return d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+}
+
+// Подпись и время вычисляются только для слайдов, которые показывает просмотрщик.
+function SlideDescription({ p }: { p: Photo }) {
+  return (
+    <div className="flex items-center gap-2.5 text-xs opacity-80 flex-wrap">
+      {p.isFavorite && (
+        <span className="inline-flex items-center gap-1 text-yellow-300">
+          <Star className="size-3 fill-yellow-300" /> Лучшее
+        </span>
+      )}
+      {p.hiddenFromPublic && (
+        <span className="inline-flex items-center gap-1 text-sky-300">
+          <EyeOff className="size-3" /> Скрыто от гостей
+        </span>
+      )}
+      {p.day && <span>День {p.day.dayNumber}</span>}
+      {p.day?.city && <span>{p.day.city}</span>}
+      {p.place?.name && <span>📍 {p.place.name}</span>}
+      {p.user && <span>{p.user.emoji} {p.user.name}</span>}
+      {p.takenAt && <span className="opacity-70">{relTime(p.takenAt)}</span>}
+      {p.address && <span className="block w-full mt-0.5 opacity-70">{p.address}</span>}
+    </div>
+  );
 }
 
 function toSlide(p: Photo) {
@@ -81,26 +104,7 @@ function toSlide(p: Photo) {
     alt: p.caption ?? "Фото",
     // Captions plugin reads `title` (top) and `description` (bottom).
     title: p.caption ?? undefined,
-    description: (
-      <div className="flex items-center gap-2.5 text-xs opacity-80 flex-wrap">
-        {p.isFavorite && (
-          <span className="inline-flex items-center gap-1 text-yellow-300">
-            <Star className="size-3 fill-yellow-300" /> Лучшее
-          </span>
-        )}
-        {p.hiddenFromPublic && (
-          <span className="inline-flex items-center gap-1 text-sky-300">
-            <EyeOff className="size-3" /> Скрыто от гостей
-          </span>
-        )}
-        {p.day && <span>День {p.day.dayNumber}</span>}
-        {p.day?.city && <span>{p.day.city}</span>}
-        {p.place?.name && <span>📍 {p.place.name}</span>}
-        {p.user && <span>{p.user.emoji} {p.user.name}</span>}
-        {p.takenAt && <span className="opacity-70">{relTime(p.takenAt)}</span>}
-        {p.address && <span className="block w-full mt-0.5 opacity-70">{p.address}</span>}
-      </div>
-    ),
+    description: <SlideDescription p={p} />,
   };
 }
 
@@ -147,10 +151,8 @@ export function PhotoLightbox({
     }
   }, [editOpen, current]);
 
-  // Слайды на ВСЕ фото списка (до 1000 JSX-описаний) раньше пересобирались на каждый рендер —
-  // а рендер идёт на каждый свайп (смена index → состояние родителя). Теперь — при смене
-  // списка и при открытии/закрытии (заодно освежает подписи «2 ч назад»), но не на свайп.
-  const slides = useMemo(() => photos.map(toSlide), [photos, open]);
+  // Сохраняем те же объекты во время свайпа и анимации закрытия.
+  const slides = useMemo(() => photos.map(toSlide), [photos]);
   // Предзагрузка соседних кадров: на слабой связи/в режиме экономии трафика не грузим
   // лишнее заранее — иначе открытие одного фото тянет три полноразмерных файла
   const preload = useMemo(() => (open && isSlowConnection() ? 0 : 1), [open]);
@@ -188,7 +190,7 @@ export function PhotoLightbox({
   const FavButton = iconBtn(
     "fav",
     current.isFavorite ? "Убрать из избранного" : "В избранное",
-    () => onToggleFavorite(current),
+    () => onToggleFavorite?.(current),
     <Heart className={cn("size-5", current.isFavorite && "fill-rose-400 text-rose-400")} />,
     { disabled: favoritePending, className: current.isFavorite ? "bg-rose-400/20 hover:bg-rose-400/30" : undefined },
   );
@@ -274,7 +276,7 @@ export function PhotoLightbox({
         controller={{ closeOnBackdropClick: true, closeOnPullDown: true }}
         captions={{ showToggle: false }}
         zoom={{ scrollToZoom: true, pinchZoomV4: true }}
-        toolbar={{ buttons: [FavButton, MapButton, MoreButton, "close"] }}
+        toolbar={{ buttons: [...(onToggleFavorite ? [FavButton] : []), MapButton, MoreButton, "close"] }}
       />
 
       {/* Шторка действий поверх лайтбокса (YARL = z 9999) */}
@@ -312,12 +314,12 @@ export function PhotoLightbox({
               </div>
             </div>
 
-            <ActionRow
+            {onToggleFavorite && <ActionRow
               icon={<Heart className={cn("size-4", current.isFavorite && "fill-rose-500 text-rose-500")} />}
               label={current.isFavorite ? "Убрать из избранного" : "В избранное"}
               onClick={() => onToggleFavorite(current)}
               disabled={favoritePending}
-            />
+            />}
             <ActionRow
               icon={<MapPin className="size-4" />}
               label="Открыть на карте"

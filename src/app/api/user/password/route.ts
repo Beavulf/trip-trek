@@ -32,14 +32,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Текущий пароль неверен" }, { status: 400 });
     }
 
-    await changePassword(user.id, newPassword);
+    const passwordVersion = await changePassword(user.id, newPassword);
 
-    // Перевыпускаем cookie: свежий iat новее passwordChangedAt — текущая сессия живёт
+    // Привязываем перевыпущенный токен именно к этой смене пароля.
     const fresh = await db.user.findUnique({
       where: { id: user.id },
       select: { id: true, name: true, email: true, emoji: true, color: true, plan: true },
     });
-    const token = jwt.sign(fresh!, getJwtSecret(), { expiresIn: "30d" });
+    const token = jwt.sign({ ...fresh, passwordVersion }, getJwtSecret(), { expiresIn: "30d" });
     const res = NextResponse.json({ ok: true });
     res.cookies.set("next-auth.session-token", token, {
       httpOnly: true,

@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
 import { requireUser } from "@/lib/api-auth";
 import { tripCreateGate } from "@/lib/app-config";
 import { userRateLimit } from "@/lib/rate-limit";
@@ -180,22 +179,6 @@ export async function POST(req: NextRequest) {
   const limited = userRateLimit(req, userId, "import", 2, 60 * 60_000);
   if (limited) return limited;
 
-  const user = await db.user.findUnique({
-    where: { id: userId },
-    select: { name: true, emoji: true, color: true },
-  });
-  if (!user) return NextResponse.json({ error: "user not found" }, { status: 404 });
-
-  // Импорт создаёт НОВУЮ поездку — значит, подчиняется лимиту free-плана
-  // (аудит 2026-09-12: единственный путь создания без проверки)
-  const gate = await tripCreateGate(userId);
-  if (!gate.ok) {
-    return NextResponse.json(
-      { error: "Лимит поездок исчерпан", upgrade: true, current: gate.current, max: gate.maxTrips },
-      { status: 403 }
-    );
-  }
-
   // Бэкап — текст (фото в нём только ссылками), десятки МБ не бывает; тело читается в память целиком
   const contentLength = Number(req.headers.get("content-length") ?? 0);
   if (contentLength > MAX_IMPORT_BYTES) {
@@ -212,10 +195,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "invalid backup format" }, { status: 400 });
   }
 
-  // Создаём новую поездку и текущего пользователя как owner-участника
-  // Атомарность (Phase 3): битый элемент в середине бэкапа не должен оставить
-  // в БД полусобранную поездку — весь импорт в одной транзакции
-  const imported = await db.$transaction(async (tx) => {
+  // Чтение файла уже завершено. Блокировку держим только пока создаём поездку вместе со всеми данными.
+  const imported = await tripCreateGate(userId, async (tx, user) => {
   // Создаём новую поездку и текущего пользователя как owner-участника
   const trip = await tx.trip.create({
     data: {
@@ -480,5 +461,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Не удалось импортировать: файл бэкапа повреждён или не подходит" }, { status: 400 });
   }
 
-  return NextResponse.json({ ok: true, tripId: imported.id, title: imported.title });
+  if (!imported.ok) return NextResponse.json(imported.body, { status: imported.status });
+  return NextResponse.json({ ok: true, tripId: imported.trip.id, title: imported.trip.title });
 }

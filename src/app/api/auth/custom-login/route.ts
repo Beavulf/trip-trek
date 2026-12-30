@@ -102,6 +102,7 @@ export async function POST(req: NextRequest) {
     const token = jwt.sign(
       {
         id: user.id,
+        passwordVersion: user.passwordChangedAt?.getTime() ?? null,
         name: user.name,
         email: user.email,
         emoji: user.emoji,

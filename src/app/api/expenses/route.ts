@@ -61,28 +61,16 @@ export async function POST(req: NextRequest) {
   const input = parsed.value;
   const isSettlement = input.category === SETTLEMENT_CATEGORY;
 
-  // P1 #14: плательщик и делящие — участники поездки. Исключение — перевод: деньги вернул или
-  // получил тот, кто уже вышел из поездки, но остался в тратах (его долг закрывают оставшиеся)
-  const members = await db.tripMember.findMany({ where: { tripId }, select: { userId: true } });
-  const memberIds = new Set(members.map((m) => m.userId));
-
-  // dayId обязан принадлежать этой поездке (аудит 2026-09-12; как в journal)
-  if (input.dayId) {
-    const day = await db.day.findFirst({ where: { id: input.dayId, tripId }, select: { id: true } });
-    if (!day) {
-      return NextResponse.json({ error: "day не принадлежит этой поездке" }, { status: 400 });
+  // Отложенная отправка с устройства может завершиться уже после обрыва связи.
+  // Отдельное пространство ключей не пересекается с ключами переводов settle-*.
+  let offlineKey: string | null = null;
+  if (body.offlineId !== undefined) {
+    if (isSettlement || input.paidById !== user!.id ||
+        typeof body.offlineId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(body.offlineId)) {
+      return NextResponse.json({ error: "Проверьте аккаунт и номер сохранённой траты" }, { status: 400 });
     }
+    offlineKey = `offline:${user!.id}:${body.offlineId}`;
   }
-
-  if (!isSettlement) {
-    if (!memberIds.has(input.paidById)) {
-      return NextResponse.json({ error: "paidBy is not a member of this trip" }, { status: 400 });
-    }
-    if (input.splitWith.some((id) => !memberIds.has(id))) {
-      return NextResponse.json({ error: "splitWith contains non-members" }, { status: 400 });
-    }
-  }
-
   const data = {
     amount: input.amount,
     category: input.category,
@@ -92,14 +80,67 @@ export async function POST(req: NextRequest) {
     tripId,
     splitWith: input.splitWith.join(","),
     excludeSelf: input.excludeSelf,
-    settlementKey: input.settlementKey,
+    settlementKey: offlineKey ?? input.settlementKey,
     originalAmount: input.originalAmount,
     originalCurrency: input.originalCurrency,
   };
 
+  // При потере ответа день уже мог быть удалён, а один из участников выйти.
+  // Сначала проверяем принятую ранее запись. Доступ и текущий плательщик проверены выше.
+  const priorResponse = async (key: string) => {
+    const saved = await db.expense.findFirst({
+      where: { tripId, settlementKey: key }, include: EXPENSE_INCLUDE,
+    });
+    if (!saved) return null;
+    const mismatch = Object.entries(data).some(([field, value]) => {
+      // Удаление дня обнуляет внешний ключ на уже принятой трате.
+      if (field === "dayId" && !saved.dayId && input.dayId) return false;
+      return saved[field as keyof typeof saved] !== value;
+    });
+    const anotherDay = !saved.dayId && input.dayId &&
+      await db.day.findFirst({ where: { id: input.dayId, tripId }, select: { id: true } });
+    if (mismatch || anotherDay) {
+      return NextResponse.json({ error: "С этим номером уже сохранена другая трата" }, { status: 409 });
+    }
+    return NextResponse.json(saved);
+  };
+  if (offlineKey) {
+    const prior = await priorResponse(offlineKey);
+    if (prior) return prior;
+  }
+
+  // P1 #14: плательщик и делящие — участники поездки. Исключение — перевод: деньги вернул или
+  // получил тот, кто уже вышел из поездки, но остался в тратах (его долг закрывают оставшиеся)
+  const members = await db.tripMember.findMany({ where: { tripId }, select: { userId: true } });
+  const memberIds = new Set(members.map((m) => m.userId));
+
+  // dayId обязан принадлежать этой поездке (аудит 2026-09-12; как в journal)
+  if (input.dayId) {
+    const day = await db.day.findFirst({ where: { id: input.dayId, tripId }, select: { id: true } });
+    if (!day) {
+      return NextResponse.json({ error: "День не найден в поездке", offlineIssue: "day" }, { status: 400 });
+    }
+  }
+
+  if (!isSettlement) {
+    if (!memberIds.has(input.paidById)) {
+      return NextResponse.json({ error: "paidBy is not a member of this trip" }, { status: 400 });
+    }
+    if (input.splitWith.some((id) => !memberIds.has(id))) {
+      return NextResponse.json({ error: "Изменился состав участников поездки", offlineIssue: "members" }, { status: 400 });
+    }
+  }
+
   let expense;
   if (!isSettlement) {
-    expense = await db.expense.create({ data, include: EXPENSE_INCLUDE });
+    try {
+      expense = await db.expense.create({ data, include: EXPENSE_INCLUDE });
+    } catch (error) {
+      if (!offlineKey || (error as { code?: string })?.code !== "P2002") throw error;
+      const prior = await priorResponse(offlineKey);
+      if (prior) return prior;
+      throw error;
+    }
   } else {
     const result = await createSettlement(tripId, memberIds, input, data);
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });

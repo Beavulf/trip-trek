@@ -9,6 +9,18 @@ import { db } from "@/lib/db";
 // Cookie: "next-auth.session-token" contains JWT signed with NEXTAUTH_SECRET
 // ============================================
 
+export interface SessionStamp {
+  iat?: number;
+  passwordVersion?: number | null;
+}
+
+/** При смене пароля за одну секунду iat одинаков у старой и новой сессии.
+ * Свежие токены привязаны к точной метке из БД. Для прежних оставляем проверку по времени. */
+export function sessionIsCurrent(token: SessionStamp, changedAt: Date | null): boolean {
+  if (token.passwordVersion !== undefined) return token.passwordVersion === (changedAt?.getTime() ?? null);
+  return !changedAt || (typeof token.iat === "number" && token.iat * 1000 >= changedAt.getTime());
+}
+
 interface AuthUser {
   id: string;
   name: string;
@@ -45,6 +57,7 @@ export function getJwtSecret(): string {
  * Returns null if not authenticated
  */
 export async function getUserFromRequest(req: NextRequest): Promise<AuthUser | null> {
+  let decoded: AuthUser & SessionStamp;
   try {
     const token = req.cookies.get("next-auth.session-token")?.value;
     if (!token) return null;
@@ -52,47 +65,39 @@ export async function getUserFromRequest(req: NextRequest): Promise<AuthUser | n
     const secret = getJwtSecret();
     // algorithms задан жёстко: не даём токену притвориться другим алгоритмом,
     // если кто-то подсовывает ключ в другом формате
-    const decoded = jwt.verify(token, secret, { algorithms: ["HS256"] }) as AuthUser & {
-      iat?: number;
-    };
+    decoded = jwt.verify(token, secret, { algorithms: ["HS256"] }) as AuthUser & SessionStamp;
 
     if (!decoded?.id) return null;
-
-    // Пароль сменён после выпуска токена — сессия недействительна (та же проверка,
-    // что в custom-session). Сверяем здесь — это единая точка входа всех API-роутов:
-    // иначе «выход других устройств» был бы только визуальным, а украденный токен
-    // продолжал бы работать с данными все 30 дней. iat — секунды, passwordChangedAt —
-    // миллисекунды: сравниваем в секундах. Прецедент чтения из БД — requireAdmin
-    // (роль тоже сверяется, т.к. токены живут 30 дней).
-    const row = await db.user.findUnique({
-      where: { id: decoded.id },
-      select: { passwordChangedAt: true },
-    });
-    if (!row) return null; // пользователь удалён — разлогин
-    if (
-      row.passwordChangedAt &&
-      decoded.iat &&
-      decoded.iat < Math.floor(row.passwordChangedAt.getTime() / 1000)
-    ) {
-      return null;
-    }
-
-    return decoded;
   } catch {
     return null;
   }
+
+  // Сбой БД должен дойти до requireUser, иначе клиент примет ошибку за выход.
+  const row = await db.user.findUnique({
+    where: { id: decoded.id },
+    select: { passwordChangedAt: true },
+  });
+  return row && sessionIsCurrent(decoded, row.passwordChangedAt) ? decoded : null;
 }
 
 /**
  * Require authenticated user.
- * Returns { user, response } — if response is not null, return it (401).
+ * Returns { user, response } — if response is not null, return it (401 or 503).
  * Usage:
  *   const { user, response } = await requireUser(req);
  *   if (response) return response;
  *   // user is guaranteed to be non-null here
  */
 export async function requireUser(req: NextRequest): Promise<{ user: AuthUser; response: null } | { user: null; response: NextResponse }> {
-  const user = await getUserFromRequest(req);
+  let user: AuthUser | null;
+  try {
+    user = await getUserFromRequest(req);
+  } catch {
+    return {
+      user: null,
+      response: NextResponse.json({ error: "Не удалось проверить сессию" }, { status: 503 }),
+    };
+  }
   if (!user) {
     return {
       user: null,

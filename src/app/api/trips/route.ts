@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { initialTripBudget } from "@/lib/budget/money";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/api-auth";
 import { tripCreateGate } from "@/lib/app-config";
@@ -39,10 +40,12 @@ export async function POST(req: NextRequest) {
   const { user, response } = await requireUser(req);
   if (response) return response;
 
-  const body = await req.json();
-  const { title, destination, startDate, endDate, totalDays, totalBudget, currency, displayName, emoji, color } = body;
+  const body = await req.json().catch(() => null);
+  const budget = initialTripBudget(body?.totalBudget);
+  if (budget === null) return NextResponse.json({ error: "Проверьте сумму бюджета" }, { status: 400 });
+  const { title, destination, startDate, endDate, totalDays, currency, displayName, emoji, color } = body ?? {};
 
-  if (!title) {
+  if (typeof title !== "string" || !title.trim()) {
     return NextResponse.json({ error: "title required" }, { status: 400 });
   }
   // Единая валюта хранения — USD (см. BASE_CURRENCY): другая сломала бы подписи и суммы бюджета
@@ -50,27 +53,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Пока поддерживается только валюта USD" }, { status: 400 });
   }
 
-  // Лимит free-плана — как в /api/limits. Аудит 2026-09-12: здесь создания
-  // шли без проверки, и лимит обходился этим путём
-  const gate = await tripCreateGate(user!.id);
-  if (!gate.ok) {
-    return NextResponse.json(
-      {
-        error: "Лимит поездок исчерпан",
-        upgrade: true,
-        current: gate.current,
-        max: gate.maxTrips,
-      },
-      { status: 403 }
-    );
-  }
-
   // Дни создаём сразу: «Дней: 12» в форме — это 12 дней в маршруте, а не число, которое потом теряется.
   // Без них быстрое добавление отвечало «Нет дней в маршруте», а первый «Добавить день» сбрасывал totalDays в 1
   const start = dayDateFor(new Date(startDate || Date.now()), 1);
   const initialDays = buildInitialDays(start, totalDays || 12, destination || "");
 
-  const trip = await db.trip.create({
+  const result = await tripCreateGate(user!.id, (tx) => tx.trip.create({
     data: {
       title: String(title).slice(0, 100),
       creationSource: "custom",
@@ -80,7 +68,7 @@ export async function POST(req: NextRequest) {
       endDate: endDate ? new Date(endDate) : dayEndFor(start, initialDays.length),
       totalDays: initialDays.length,
       days: { create: initialDays },
-      totalBudget: totalBudget || 1100,
+      totalBudget: budget,
       currency: BASE_CURRENCY,
       members: {
         create: {
@@ -93,7 +81,7 @@ export async function POST(req: NextRequest) {
       },
     },
     include: { members: true },
-  });
-
-  return NextResponse.json(trip);
+  }));
+  if (!result.ok) return NextResponse.json(result.body, { status: result.status });
+  return NextResponse.json(result.trip);
 }

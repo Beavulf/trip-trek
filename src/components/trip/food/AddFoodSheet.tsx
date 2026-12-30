@@ -31,26 +31,12 @@ export function AddFoodSheet({ open, onOpenChange, dayCities, priceSym, defaultC
   const [name, setName] = useState("");
   const [nameCn, setNameCn] = useState("");
   const [description, setDescription] = useState("");
-  const [city, setCity] = useState("");
+  const [city, setCity] = useState(defaultCity ?? "");
   const [place, setPlace] = useState("");
   const [price, setPrice] = useState("");
   const [emoji, setEmoji] = useState("🍽️");
   const [suggestions, setSuggestions] = useState<FoodSuggestion[]>([]);
   const [addedIdx, setAddedIdx] = useState<Set<number>>(new Set());
-
-  // При открытии — чистая форма; город подсказываем (фильтр или первый город маршрута)
-  useEffect(() => {
-    if (!open) return;
-    setName("");
-    setNameCn("");
-    setDescription("");
-    setCity(defaultCity ?? "");
-    setPlace("");
-    setPrice("");
-    setEmoji("🍽️");
-    setSuggestions([]);
-    setAddedIdx(new Set());
-  }, [open, defaultCity]);
 
   const submit = async () => {
     if (!name.trim() || !city.trim()) {
@@ -67,7 +53,7 @@ export function AddFoodSheet({ open, onOpenChange, dayCities, priceSym, defaultC
         price: price.trim() || undefined,
         emoji,
       });
-      toast.success("Блюдо добавлено! 🍽️", { description: name.trim() });
+      toast.success("Блюдо добавлено");
       onOpenChange(false);
     } catch (err) {
       // Форму не чистим — пусть пользователь видит, что ввёл

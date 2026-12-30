@@ -26,53 +26,49 @@ import { UploadThumb } from "./UploadThumb";
 const VISIBLE_TILES = 60;
 
 export const PAUSE_TEXT: Record<PauseReason, string> = {
-  offline: "Нет сети — продолжим, как только появится",
+  offline: "Нет сети. Продолжим автоматически, когда связь вернётся.",
   rate: "Слишком много загрузок подряд — продолжим автоматически",
-  auth: "Нужно войти снова — загрузка на паузе",
+  auth: "Проверьте вход в аккаунт, в котором выбрали фото. Затем обновите страницу.",
   user: "Загрузка на паузе",
 };
 
-const JobTile = memo(function JobTile({ job }: { job: JobView }) {
+const JobRow = memo(function JobRow({ job, currentTrip }: { job: JobView; currentTrip: boolean }) {
   const failed = job.status === "failed";
+  const label = failed ? job.error || "Не удалось загрузить фото" :
+    job.status === "preparing" ? "Готовим фото" :
+    job.status === "uploading" ? "Загружаем" :
+    job.error ? `${job.error}. Повторим автоматически.` :
+    job.saved ? "В очереди на устройстве" : "Ждёт отправки";
   return (
-    <div
-      className={cn("relative aspect-square rounded-lg overflow-hidden bg-muted", failed && "ring-2 ring-red-500/70")}
-      title={failed ? job.error || "Не загрузилось" : undefined}
-    >
-      <UploadThumb id={job.id} hasThumb={job.hasThumb} />
-      {job.status === "uploading" && (
-        <span className="absolute inset-0 grid place-items-center bg-black/40">
-          <Loader2 className="size-5 animate-spin text-white" />
-        </span>
+    <li className="flex items-center gap-2 py-2">
+      <div className="relative size-12 shrink-0 rounded-lg overflow-hidden bg-muted">
+        <UploadThumb id={job.id} hasThumb={job.hasThumb} />
+        {job.status === "uploading" && (
+          <span className="absolute inset-0 grid place-items-center bg-black/40">
+            <Loader2 className="size-5 animate-spin text-white" />
+          </span>
+        )}
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium">{job.name}</p>
+        {!currentTrip && <p className="text-xs text-muted-foreground">Другая поездка</p>}
+        <p className={cn("text-xs leading-relaxed break-words", failed ? "text-red-700 dark:text-red-300" : "text-muted-foreground")}>
+          {label}
+        </p>
+      </div>
+      {failed && job.canRetry && (
+        <button type="button" onClick={() => getUploadQueue().retry(job.id)}
+          aria-label={`Повторить загрузку ${job.name}`} className="grid size-11 shrink-0 place-items-center rounded-xl bg-muted">
+          <RotateCcw className="size-4" />
+        </button>
       )}
       {failed && (
-        <>
-          <span className="absolute inset-0 bg-red-950/50" />
-          <div className="absolute inset-x-0 bottom-0 flex justify-between p-0.5">
-            {job.canRetry ? (
-              <button
-                type="button"
-                onClick={() => getUploadQueue().retry(job.id)}
-                aria-label="Повторить загрузку"
-                className="size-7 rounded-full bg-black/70 text-white grid place-items-center active:scale-90 transition-transform"
-              >
-                <RotateCcw className="size-3.5" />
-              </button>
-            ) : (
-              <span />
-            )}
-            <button
-              type="button"
-              onClick={() => getUploadQueue().remove(job.id)}
-              aria-label="Убрать фото"
-              className="size-7 rounded-full bg-black/70 text-white grid place-items-center active:scale-90 transition-transform"
-            >
-              <X className="size-3.5" />
-            </button>
-          </div>
-        </>
+        <button type="button" onClick={() => getUploadQueue().remove(job.id)}
+          aria-label={`Убрать из очереди ${job.name}`} className="grid size-11 shrink-0 place-items-center rounded-xl hover:bg-muted">
+          <X className="size-4" />
+        </button>
       )}
-    </div>
+    </li>
   );
 });
 
@@ -82,7 +78,9 @@ export function UploadManager() {
   const setOpen = useTripStore((s) => s.setUploadManagerOpen);
   const snap = useUploadQueue();
   const pause = useUploadPause();
-  const staged = useStagedCount(useCurrentTripId());
+  const tripId = useCurrentTripId();
+  const staged = useStagedCount(tripId);
+  const [limit, setLimit] = useState(VISIBLE_TILES);
   const [confirmCancel, setConfirmCancel] = useState(false);
 
   const { stats } = snap;
@@ -90,8 +88,8 @@ export function UploadManager() {
   const { items, hidden } = useMemo(() => {
     const rank = (j: JobView) => (j.status === "failed" ? 0 : j.status === "uploading" ? 1 : 2);
     const sent = snap.jobs.filter((j) => j.committed).sort((a, b) => rank(a) - rank(b));
-    return { items: sent.slice(0, VISIBLE_TILES), hidden: Math.max(0, sent.length - VISIBLE_TILES) };
-  }, [snap.jobs]);
+    return { items: sent.slice(0, limit), hidden: Math.max(0, sent.length - limit) };
+  }, [snap.jobs, limit]);
   const retryable = snap.jobs.some((j) => j.committed && j.status === "failed" && j.canRetry);
   const progress = stats.sessionTotal > 0 ? stats.sessionDone / stats.sessionTotal : 0;
   const userPaused = pause === "user";
@@ -127,6 +125,9 @@ export function UploadManager() {
           </div>
         )}
 
+        {snap.persistent && snap.jobs.some((j) => j.committed && j.status !== "failed" && !j.saved) && (
+          <p className="text-xs text-muted-foreground">Ещё сохраняем фото. Пока не закрывайте приложение.</p>
+        )}
         {!snap.persistent && pending > 0 && (
           <div className="rounded-xl border border-border px-3 py-2 text-xs text-muted-foreground">
             Очередь не сохраняется на устройстве — не закрывайте приложение, пока идёт загрузка.
@@ -152,7 +153,7 @@ export function UploadManager() {
                 className="inline-flex items-center gap-1.5 min-h-11 px-3 rounded-xl bg-primary text-primary-foreground text-sm font-medium active:scale-95 transition-transform"
               >
                 <RotateCcw className="size-4" />
-                Повторить упавшие
+                Повторить загрузку
               </button>
             )}
             {pending > 0 && (
@@ -168,11 +169,11 @@ export function UploadManager() {
         )}
 
         {items.length > 0 ? (
-          <div className="grid grid-cols-4 gap-1.5">
+          <ul className="divide-y divide-border">
             {items.map((j) => (
-              <JobTile key={j.id} job={j} />
+              <JobRow key={j.id} job={j} currentTrip={j.tripId === tripId} />
             ))}
-          </div>
+          </ul>
         ) : (
           <div className="py-6 text-center text-sm text-muted-foreground flex flex-col items-center gap-2">
             <Check className="size-6 text-emerald-500" />
@@ -180,9 +181,9 @@ export function UploadManager() {
           </div>
         )}
         {hidden > 0 && (
-          <p className="text-center text-xs text-muted-foreground">
-            и ещё {hidden}
-          </p>
+          <button type="button" onClick={() => setLimit((n) => n + VISIBLE_TILES)} className="w-full min-h-11 text-sm font-medium text-primary">
+            Показать ещё · осталось {hidden}
+          </button>
         )}
         {staged > 0 && (
           <button
@@ -203,7 +204,7 @@ export function UploadManager() {
           <AlertDialogHeader>
             <AlertDialogTitle>Отменить загрузку?</AlertDialogTitle>
             <AlertDialogDescription>
-              Уже загруженные кадры останутся в поездке. Остальные уйдут из очереди — их можно будет выбрать заново.
+              Очередь очистится для всех поездок на этом устройстве. Загруженные фото останутся в галереях.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

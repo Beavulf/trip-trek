@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="window_background">#120D0B</color>
+    <color name="accent">#FF8053</color>
+    <bool name="light_bars">false</bool>
+    <style name="Palette" parent="@android:style/Theme.Material.NoActionBar" />
+</resources>

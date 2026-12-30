@@ -18,6 +18,13 @@ describe("isPhotoLike", () => {
 });
 
 describe("photosKeyAccepts", () => {
+  it("снимок места попадает в карточку именно этого места и только один раз", () => {
+    const p = { ...photo("a", "2026-10-01T10:00:00Z", "d1"), placeId: "garden" };
+    expect(photosKeyAccepts(["photos", "rome", undefined, "garden"], "rome", p)).toBe(true);
+    expect(photosKeyAccepts(["photos", "rome", undefined, "park"], "rome", p)).toBe(false);
+    expect(photosKeyAccepts(["photos", "rome", "d2", "garden"], "rome", p)).toBe(false);
+    expect(mergePhotos([], [p, p])).toEqual([p]);
+  });
   it("общий список поездки и список своего дня — да, чужой день и фильтр по месту — нет", () => {
     const p = photo("a", "2026-10-01T10:00:00Z", "d1");
     expect(photosKeyAccepts(["photos", "t1", undefined, undefined], "t1", p)).toBe(true);

@@ -1,12 +1,9 @@
 "use client";
 
-import { motion } from "framer-motion";
-import { type TripSummary } from "@/lib/types";
+import { Lightbulb } from "lucide-react";
+import type { TripDay } from "@/lib/types";
 
-export function DailyTip({ trip }: { trip: TripSummary }) {
-  const currentDay = trip.days.find((d) => d.dayNumber === trip.currentDayNumber);
-  if (!currentDay) return null;
-
+export function DailyTip({ day }: { day: TripDay }) {
   // Общие советы для любого города + опциональные tips для известных (не дефолт)
   const cityTips: Record<string, string[]> = {
     guangzhou: [
@@ -16,7 +13,7 @@ export function DailyTip({ trip }: { trip: TripSummary }) {
       "Димсамы в Yonghe Palace — классика кантонской кухни",
     ],
     shenzhen: [
-      "Смотровая Free Sky на 116 этаже Ping An — билеты от $44",
+      "Посмотрите на город со смотровой площадки Free Sky в башне Ping An.",
       "OCT-LOFT — модный район с галереями и % Arabica",
       "Haidilao — хот-пот с легендарным сервисом",
     ],
@@ -36,7 +33,7 @@ export function DailyTip({ trip }: { trip: TripSummary }) {
       "Янака — старый Токио с атмосферой прошлого",
     ],
     paris: [
-      "Эйфелева башня — приходите к 18:00 для заката",
+      "Посмотрите на Эйфелеву башню с площади Трокадеро на закате.",
       "Латинский квартал — дешёвые бистро и студенческая атмосфера",
       "Монмартр — художники и вид на весь Париж",
     ],
@@ -45,35 +42,23 @@ export function DailyTip({ trip }: { trip: TripSummary }) {
   // Нейтральные советы для неизвестных городов
   const genericTips = [
     "Спросите местных о лучшем месте для обеда — они знают!",
-    "Сделайте фото на главную достопримечательность города",
+    "Сфотографируйте любимое место и добавьте снимок в галерею поездки.",
     "Попробуйте местную уличную еду — это самый честный вкус города",
     "Загляните в местную кофейню — там уютнее, чем в сетевых",
     "Пройдитесь пешком утром — города открываются по-другому",
-    "Купите сувенир на местном рынке, а не в туристическом магазине",
+    "Загляните на местный рынок за сувенирами.",
   ];
 
-  const tips = cityTips[currentDay.cityKey] ?? genericTips;
-  const tipIndex = (trip.currentDayNumber - 1) % tips.length;
-  const tip = tips[tipIndex];
+  const tips = cityTips[day.cityKey] ?? genericTips;
+  const tip = tips[(day.dayNumber - 1) % tips.length];
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      className="rounded-2xl bg-gradient-to-br from-violet-500/10 to-fuchsia-500/10 border border-violet-500/30 p-4 relative overflow-hidden"
-    >
-      <div className="absolute -top-3 -right-3 size-16 rounded-full bg-violet-500/10 blur-xl" />
-      <div className="relative flex items-start gap-3">
-        <div className="size-10 rounded-xl bg-violet-500/20 grid place-items-center text-xl shrink-0">
-          💡
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="text-[10px] font-semibold uppercase tracking-wide text-violet-600 dark:text-violet-400 mb-0.5">
-            Совет дня · {currentDay.city}
-          </div>
-          <p className="text-sm leading-relaxed">{tip}</p>
-        </div>
+    <aside className="flex items-start gap-2.5 px-2 py-1 text-sm">
+      <Lightbulb className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
+      <div className="min-w-0">
+        <h2 className="font-semibold">Совет дня</h2>
+        <p className="mt-1 leading-relaxed text-muted-foreground">{tip}</p>
       </div>
-    </motion.div>
+    </aside>
   );
 }

@@ -8,7 +8,8 @@ import {
   Copy,
   CornerUpLeft,
   Loader2,
-  LogIn,
+  Eye,
+  MessageCircle,
   Pencil,
   Pin,
   Search,
@@ -82,7 +83,7 @@ export function Board() {
   const { data: messages, isLoading, error: messagesError, refetch: refetchMessages } = useBoard();
   const { data: trip, error: tripError, refetch: refetchTrip } = useTrip();
   const { data: session } = useAuth();
-  const { setActiveTab } = useTripStore();
+  const setActiveTab = useTripStore((s) => s.setActiveTab);
 
   const currentUserId = (session?.user as { id?: string } | undefined)?.id || "";
 
@@ -105,7 +106,8 @@ export function Board() {
     );
   }
 
-  if (tripError) {
+  const denied = (err: Error | null) => !!err && "status" in err && [401, 403, 404].includes(Number(err.status));
+  if (tripError && (!trip || denied(tripError))) {
     return (
       <Centered>
         <div className="text-3xl">🤔</div>
@@ -114,7 +116,7 @@ export function Board() {
       </Centered>
     );
   }
-  if (messagesError) {
+  if (messagesError && (!messages || denied(messagesError))) {
     return (
       <Centered>
         <div className="text-3xl">💬</div>
@@ -124,8 +126,13 @@ export function Board() {
     );
   }
 
+  const role = trip?.participants.find((p) => p.id === currentUserId)?.role;
+  if (!role) return <ChatSkeleton />;
   return (
     <ChatDock
+      key={`${tripId}:${currentUserId}:${role}`}
+      canWrite={role === "owner" || role === "member"}
+      retry={tripError ? refetchTrip : messagesError ? refetchMessages : undefined}
       tripId={tripId}
       messages={messages ?? []}
       isLoading={isLoading}
@@ -141,6 +148,8 @@ export function Board() {
 type TripData = NonNullable<ReturnType<typeof useTrip>["data"]>;
 
 function ChatDock({
+  canWrite,
+  retry,
   tripId,
   messages,
   isLoading,
@@ -149,6 +158,8 @@ function ChatDock({
   sessionUserName,
 }: {
   tripId: string;
+  canWrite: boolean;
+  retry?: () => unknown;
   messages: BoardMessage[];
   isLoading: boolean;
   trip?: TripData;
@@ -170,8 +181,16 @@ function ChatDock({
   const lastTypingSentRef = useRef(0);
 
   // Композер
-  const [content, setContent] = useState("");
+  const draftKey = `tt-chat-draft-${currentUserId}-${tripId}`;
+  const [content, setContent] = useState(() => {
+    try {
+      return (canWrite && localStorage.getItem(draftKey)) || "";
+    } catch {
+      return "";
+    }
+  });
   const [replyTo, setReplyTo] = useState<BoardMessage | null>(null);
+  const beforeEdit = useRef("");
   const [editing, setEditing] = useState<BoardMessage | null>(null);
   // Шапка
   const [searchOpen, setSearchOpen] = useState(false);
@@ -179,21 +198,19 @@ function ChatDock({
   const [pinnedOpen, setPinnedOpen] = useState(true);
   // Меню сообщения: якорится над пузырём (id + снимок геометрии на момент клика)
   const [menu, setMenu] = useState<{ id: string; rect: DOMRect; own: boolean } | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   // Свежее сообщение для открытого меню (после рефетча реакции/правки видны)
   const menuMsg = useMemo(
     () => (menu ? messages.find((m) => m.id === menu.id) ?? null : null),
     [menu, messages]
   );
-  useEffect(() => {
-    if (menu && !menuMsg) setMenu(null); // сообщение удалили — меню не нужно
-  }, [menu, menuMsg]);
   // Подсветка при переходе к сообщению
   const [highlightId, setHighlightId] = useState<string | null>(null);
   // «Печатает…»
   const [typing, setTyping] = useState<Record<string, number>>({});
   // Новые сообщения, пока лента прокручена вверх
-  const [newCount, setNewCount] = useState(0);
+  const [readUntil, setReadUntil] = useState<string | null>(null);
+  const lastMessage = messages.at(-1);
+  const newCount = readUntil ? messages.filter((m) => m.createdAt > readUntil && !m.pending).length : 0;
   // Порционный рендер (аудит 2026-09-13): история до 1000 сообщений целиком
   // в DOM на мобильном = секунды маунта и джанки на каждом WS-инвалиде.
   // Стартовый порцион 50: вход в чат с сотней сообщений фризил поток
@@ -209,10 +226,7 @@ function ChatDock({
       ? { id: currentUserId, name: sessionUserName || "Я", color: "#94a3b8", emoji: "👤" }
       : null;
 
-  const isCoarse = useRef(false);
-  useEffect(() => {
-    isCoarse.current = window.matchMedia("(pointer: coarse)").matches;
-  }, []);
+  const [isCoarse] = useState(() => typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches);
 
   /* Автовысота textarea при наборе */
   useEffect(() => {
@@ -237,10 +251,12 @@ function ChatDock({
       const el = dockRef.current;
       if (el) {
         const top = el.getBoundingClientRect().top;
-        let h = Math.max(320, window.innerHeight - top);
-        // Если страница всё же переполнена (обёртка вкладки застряла в анимации) — сжимаем
-        const overflow = document.documentElement.scrollHeight - window.innerHeight;
-        if (overflow > 0) h = Math.max(320, h - overflow);
+        // Учитываем реальный нижний край. Вычитание scrollHeight в каждом кадре
+        // заставляло высоту колебаться между двумя значениями при открытой клавиатуре.
+        const nav = document.querySelector<HTMLElement>(".trip-nav");
+        const dock = nav && getComputedStyle(nav).position === "fixed" && nav.offsetHeight
+          ? nav.getBoundingClientRect().top : window.innerHeight;
+        const h = Math.max(155, dock - top);
         if (Math.abs(h - last) < 0.5) stable += 1;
         else stable = 0;
         last = h;
@@ -254,10 +270,14 @@ function ChatDock({
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(tick);
     };
+    const observer = new ResizeObserver(onResize);
+    const nav = document.querySelector<HTMLElement>(".trip-nav");
+    if (nav) observer.observe(nav);
     window.addEventListener("resize", onResize);
     window.visualViewport?.addEventListener("resize", onResize);
     return () => {
       cancelAnimationFrame(raf);
+      observer.disconnect();
       window.removeEventListener("resize", onResize);
       window.visualViewport?.removeEventListener("resize", onResize);
     };
@@ -288,45 +308,29 @@ function ChatDock({
     };
   }, []);
 
-  /* Черновик на поездку (как в Дневнике) */
-  const draftKey = `tt-chat-draft-${tripId}`;
+  // Чат зависит от поездки, аккаунта и роли. При чтении и редактировании
+  // существующего сообщения не затираем черновик будущего сообщения.
   useEffect(() => {
-    let d = "";
-    try {
-      d = localStorage.getItem(draftKey) ?? "";
-    } catch {
-      /* ignore */
-    }
-    setContent(d);
-    setReplyTo(null);
-    setEditing(null);
-     
-  }, [draftKey]);
-  useEffect(() => {
+    if (!canWrite || editing) return;
     try {
       if (content.trim()) localStorage.setItem(draftKey, content);
       else localStorage.removeItem(draftKey);
     } catch {
       /* ignore */
     }
-  }, [content, draftKey]);
+  }, [canWrite, content, draftKey, editing]);
 
   /* Автоскролл: при входе — мгновенно вниз; дальше — если мы у дна */
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = listRef.current;
     if (!el || isLoading) return;
     if (!initScrolledRef.current) {
       initScrolledRef.current = true;
-      const t = window.setTimeout(() => scrollToBottom("auto"), 30);
-      return () => window.clearTimeout(t);
+      scrollToBottom("auto");
+    } else if (atBottomRef.current) {
+      scrollToBottom(reduceMotion ? "auto" : "smooth");
     }
-    if (atBottomRef.current) {
-      const t = window.setTimeout(() => scrollToBottom(reduceMotion ? "auto" : "smooth"), 30);
-      return () => window.clearTimeout(t);
-    }
-    setNewCount((c) => c + 1);
-     
-  }, [messages.length, isLoading]);
+  }, [lastMessage?.id, isLoading, reduceMotion]);
 
   const onListScroll = () => {
     // прокрутка ленты закрывает меню сообщения (оно якорится к экрану, не к ленте)
@@ -335,7 +339,8 @@ function ChatDock({
     if (!el) return;
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
     atBottomRef.current = near;
-    if (near && newCount !== 0) setNewCount(0);
+    if (near) setReadUntil(null);
+    else if (lastMessage) setReadUntil((prev) => prev ?? lastMessage.createdAt);
   };
 
   /* «Печатает…»: шлём троттленно, принимаем — в карту с таймштампами */
@@ -343,9 +348,9 @@ function ChatDock({
     setContent(v);
     const s = getSocket();
     const now = Date.now();
-    if (s && v.trim() && currentUserId && now - lastTypingSentRef.current > 2500) {
+    if (canWrite && s?.connected && v.trim() && currentUserId && now - lastTypingSentRef.current > 2500) {
       lastTypingSentRef.current = now;
-      s.emit("board:typing", { tripId, userName: author?.name });
+      s.emit("board:typing", { tripId });
     }
   };
   useEffect(() => {
@@ -353,8 +358,8 @@ function ChatDock({
     // инстанс по событию SOCKET_READY_EVENT (аудит 2026-09-13 — «печатает» умирал
     // после смены поездки/реконнекта, когда эффект с []-deps держал старый сокет)
     let s = getSocket();
-    const handler = (d: { userName?: string }) => {
-      if (!d?.userName) return;
+    const handler = (d: { tripId?: string; userName?: string }) => {
+      if (!d?.userName || d.tripId !== tripId) return;
       setTyping((prev) => ({ ...prev, [d.userName as string]: Date.now() }));
     };
     const attach = () => {
@@ -363,6 +368,7 @@ function ChatDock({
         s?.off("board:typing", handler);
         s = fresh;
       }
+      s?.off("board:typing", handler);
       s?.on("board:typing", handler);
     };
     attach();
@@ -423,6 +429,7 @@ function ChatDock({
   }, [searching, reduceMotion]);
 
   const send = async (override?: string) => {
+    if (!canWrite || editMsg.isPending || add.isPending) return;
     const raw = override ?? content;
     const trimmed = raw.trim();
     if (!trimmed) return;
@@ -438,7 +445,7 @@ function ChatDock({
       try {
         await editMsg.mutateAsync({ id: editing.id, content: trimmed });
         setEditing(null);
-        setContent("");
+        setContent(beforeEdit.current);
         setReplyTo(null);
         vibrate(8);
       } catch (err) {
@@ -454,11 +461,11 @@ function ChatDock({
         replyToId: replyTo?.id ?? null,
         author,
       });
-      setContent("");
-      setReplyTo(null);
+      if (override === undefined) setContent((current) => current === raw ? "" : current);
+      setReplyTo((current) => current === replyTo ? null : current);
       vibrate(10);
       atBottomRef.current = true;
-      setNewCount(0);
+      setReadUntil(null);
       window.setTimeout(() => scrollToBottom(reduceMotion ? "auto" : "smooth"), 30);
     } catch (err) {
       // Черновик остаётся — пользователь не теряет текст
@@ -471,13 +478,13 @@ function ChatDock({
   const canDelete = (m: BoardMessage) => m.userId === currentUserId || myRole === "owner";
 
   const openMenu = useCallback((m: BoardMessage, rect: DOMRect, own: boolean) => {
-    setConfirmDelete(false);
     setMenu({ id: m.id, rect, own });
   }, []);
 
   // Стабильный колбэк: MessageRow обёрнут в memo, инлайн-стрелки обесценили бы его
   const handleToggleReaction = useCallback(
     (m: BoardMessage, emoji: string) => {
+      if (!canWrite) return;
       vibrate(8);
       toggleReaction.mutate(
         { id: m.id, reaction: emoji },
@@ -489,27 +496,32 @@ function ChatDock({
         }
       );
     },
-    [toggleReaction]
+    [canWrite, toggleReaction]
   );
 
   const closeMenu = () => {
     setMenu(null);
-    setConfirmDelete(false);
   };
 
   return (
     <div
       ref={dockRef}
       className="flex flex-col min-h-0"
-      style={{ height: dockH ?? "calc(100dvh - var(--app-header-offset) - 1rem - 6px)" }}
+      style={{ height: dockH ?? "calc(100dvh - var(--app-header-offset) - 1rem - var(--trip-dock, 6px))" }}
     >
+      {retry && (
+        <div role="status" className="flex items-center justify-between gap-3 px-3 text-xs bg-muted rounded-xl">
+          Не удалось обновить чат
+          <button type="button" className="min-h-11 font-medium text-primary" onClick={() => retry()}>Повторить</button>
+        </div>
+      )}
       {/* Шапка чата */}
       <div className="flex items-center gap-2 px-1 pt-1 pb-2 shrink-0">
         <div className="min-w-0">
           <h1 className="text-base font-bold leading-tight flex items-center gap-1.5">
-            💬 Чат
+            <MessageCircle className="size-5 text-primary shrink-0" aria-hidden /> Чат
             {trip?.trip?.title && (
-              <span className="text-[11px] font-medium text-muted-foreground truncate max-w-[32vw]">
+              <span className="text-sm font-medium text-muted-foreground truncate max-w-[32vw]">
                 · {trip.trip.title}
               </span>
             )}
@@ -521,7 +533,7 @@ function ChatDock({
                 {pinned.length > 0 && ` · 📌 ${pinned.length}`}
               </>
             ) : (
-              "группа на связи"
+              isLoading ? "Загрузка…" : "Общий чат поездки"
             )}
           </div>
         </div>
@@ -656,7 +668,7 @@ function ChatDock({
               </Centered>
             ) : (
               <EmptyChat
-                canWrite={!!currentUserId}
+                canWrite={canWrite}
                 onStarter={(s) => {
                   setContent(s);
                   taRef.current?.focus();
@@ -665,7 +677,7 @@ function ChatDock({
             )
           ) : (
             <div className="max-w-3xl mx-auto space-y-0.5">
-              {!searching && rendered.length < visible.length && (
+              {rendered.length < visible.length && (
                 <div className="flex justify-center py-2">
                   <button
                     type="button"
@@ -691,6 +703,7 @@ function ChatDock({
                     <MessageRow
                       message={m}
                       newGroup={newGroup}
+                      canWrite={canWrite}
                       isOwn={m.userId === currentUserId}
                       currentUserId={currentUserId}
                       highlight={highlightId === m.id}
@@ -714,7 +727,7 @@ function ChatDock({
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 8 }}
               onClick={() => {
-                setNewCount(0);
+                setReadUntil(null);
                 atBottomRef.current = true;
                 scrollToBottom(reduceMotion ? "auto" : "smooth");
               }}
@@ -746,11 +759,11 @@ function ChatDock({
 
       {/* Композер */}
       <div className="shrink-0 pb-safe">
-        {currentUserId ? (
+        {canWrite ? (
           <div className="px-1.5 sm:px-4 pb-1.5">
             {/* Без backdrop-blur: композер живёт над скроллящейся лентой весь сеанс
                 чата, и постоянный blur под ним — самый дорогой слой (аудит 2026-10-02) */}
-            <div className="mx-auto max-w-3xl rounded-3xl border border-border bg-card/95 shadow-lg p-2 space-y-1.5">
+            <div className="mx-auto max-w-3xl rounded-3xl border border-border bg-card/95 shadow-sm p-2 space-y-1.5">
               {/* Режим: ответ / правка */}
               <AnimatePresence initial={false}>
                 {(replyTo || editing) && (
@@ -780,7 +793,7 @@ function ChatDock({
                         onClick={() => {
                           setReplyTo(null);
                           setEditing(null);
-                          setContent("");
+                          if (editing) setContent(beforeEdit.current);
                         }}
                         aria-label="Отменить"
                         className="btn-icon-touch size-7 text-muted-foreground hover:bg-accent-foreground/10 shrink-0"
@@ -812,12 +825,14 @@ function ChatDock({
 
               <div className="flex items-end gap-2">
                 <textarea
+                  aria-label="Текст сообщения"
                   ref={taRef}
+                  readOnly={editMsg.isPending}
                   value={content}
                   onChange={(e) => handleType(e.target.value)}
                   onKeyDown={(e) => {
                     // На тач-устройствах Enter = перенос строки, отправка — кнопкой
-                    if (e.key === "Enter" && !e.shiftKey && !isCoarse.current) {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.shiftKey && !isCoarse) {
                       e.preventDefault();
                       send();
                     }
@@ -825,14 +840,14 @@ function ChatDock({
                   placeholder={editing ? "Изменить сообщение…" : replyTo ? "Ответить…" : "Сообщение…"}
                   rows={1}
                   maxLength={MAX_LEN}
-                  className="flex-1 resize-none rounded-2xl border border-input bg-background px-3.5 py-2.5 text-[15px] input-mobile chat-input outline-none focus:ring-2 ring-primary/30 max-h-32 min-h-11"
+                  className="min-w-0 flex-1 resize-none rounded-2xl border border-input bg-background px-3.5 py-2.5 text-[15px] input-mobile chat-input outline-none focus:ring-2 ring-primary/30 max-h-32 min-h-11"
                 />
                 <button
                   type="button"
                   onClick={() => send()}
-                  disabled={(!content.trim() && !editing) || add.isPending || editMsg.isPending}
+                  disabled={!content.trim() || add.isPending || editMsg.isPending}
                   aria-label={editing ? "Сохранить" : "Отправить"}
-                  className="size-11 rounded-full bg-gradient-to-br from-primary to-rose-500 text-primary-foreground grid place-items-center shadow-md shadow-primary/30 disabled:opacity-40 disabled:shadow-none active:scale-90 transition-transform shrink-0"
+                  className="size-11 rounded-full bg-primary text-primary-foreground grid place-items-center shadow-sm disabled:opacity-40 disabled:shadow-none active:scale-90 transition-transform shrink-0"
                 >
                   {add.isPending || editMsg.isPending ? (
                     <Loader2 className="size-5 animate-spin" />
@@ -845,9 +860,9 @@ function ChatDock({
               </div>
 
               {/* Счётчик — только у длинных сообщений, подсказка — только десктоп */}
-              {(content.length > MAX_LEN - 400 || !isCoarse.current) && (
-                <div className="flex justify-between px-1.5 text-[10px] text-muted-foreground">
-                  <span className={cn(isCoarse.current && "hidden sm:inline")}>
+              {(content.length > MAX_LEN - 400 || !isCoarse) && (
+                <div className="flex justify-between px-1.5 text-[11px] text-muted-foreground">
+                  <span className="hidden sm:inline">
                     Enter — отправить · Shift+Enter — новая строка
                   </span>
                   {content.length > MAX_LEN - 400 && (
@@ -860,25 +875,19 @@ function ChatDock({
             </div>
           </div>
         ) : (
-          <div className="px-1.5 sm:px-4 pb-1.5">
-            <div className="mx-auto max-w-3xl rounded-3xl border border-border glass-strong p-3 flex items-center justify-between gap-3">
-              <p className="text-sm text-muted-foreground">Войдите, чтобы писать в чат</p>
-              <a
-                href="/login"
-                className="inline-flex items-center gap-1.5 text-sm px-4 min-h-11 rounded-xl bg-primary text-primary-foreground font-medium active:scale-95 transition-transform shrink-0"
-              >
-                <LogIn className="size-4" /> Войти
-              </a>
-            </div>
+          <div className="mx-auto flex max-w-3xl items-center gap-3 rounded-2xl bg-muted/70 p-3 text-sm text-muted-foreground" role="status">
+            <Eye className="size-5 shrink-0" aria-hidden />
+            <p><strong className="font-medium text-foreground">Только чтение.</strong> Чтобы писать в чат, попросите владельца дать вам роль участника.</p>
           </div>
         )}
       </div>
 
       {/* Меню сообщения — всплывает над пузырём */}
       <MessageMenu
+        canWrite={canWrite}
         msg={menuMsg}
-        anchor={menu}
-        canDelete={menuMsg ? canDelete(menuMsg) : false}
+        anchor={menuMsg ? menu : null}
+        canDelete={canWrite && menuMsg ? canDelete(menuMsg) : false}
         onToggleReaction={(emoji) => {
           if (!menuMsg) return;
           vibrate(8);
@@ -894,6 +903,7 @@ function ChatDock({
         }}
         onReply={() => {
           if (!menuMsg) return;
+          if (editing) setContent(beforeEdit.current);
           setEditing(null);
           setReplyTo(menuMsg);
           closeMenu();
@@ -902,6 +912,7 @@ function ChatDock({
         onEdit={() => {
           if (!menuMsg) return;
           setReplyTo(null);
+          if (!editing) beforeEdit.current = content;
           setEditing(menuMsg);
           setContent(menuMsg.content);
           closeMenu();
@@ -929,8 +940,12 @@ function ChatDock({
         }}
         onCopy={() => {
           if (!menuMsg) return;
+          if (!navigator.clipboard) {
+            toast.error("Браузер не разрешает копирование");
+            return;
+          }
           navigator.clipboard
-            ?.writeText(menuMsg.content)
+            .writeText(menuMsg.content)
             .then(() => toast.success("Скопировано"))
             .catch(() => toast.error("Не удалось скопировать"));
           closeMenu();
@@ -967,6 +982,7 @@ function fitTextarea(el: HTMLTextAreaElement) {
 // а не вся история (аудит 2026-09-13)
 const MessageRow = memo(function MessageRow({
   message: m,
+  canWrite,
   newGroup,
   isOwn,
   currentUserId,
@@ -976,6 +992,7 @@ const MessageRow = memo(function MessageRow({
   onToggleReaction,
 }: {
   message: BoardMessage;
+  canWrite: boolean;
   newGroup: boolean;
   isOwn: boolean;
   /** id текущего юзера пропом: раньше каждая строка читала localStorage на рендере */
@@ -1058,7 +1075,7 @@ const MessageRow = memo(function MessageRow({
             className={cn(
               "rounded-2xl px-3 py-2 shadow-sm cursor-pointer select-none",
               isOwn
-                ? "bg-gradient-to-br from-primary to-rose-500 text-primary-foreground rounded-tr-md"
+                ? "bg-primary text-primary-foreground rounded-tr-md"
                 : "bg-card border border-border rounded-tl-md",
               m.pinned && !isOwn && "border-amber-500/40",
               m.pending && "opacity-70"
@@ -1105,8 +1122,9 @@ const MessageRow = memo(function MessageRow({
                 <button
                   key={emoji}
                   type="button"
+                  disabled={!canWrite}
                   onClick={() => onToggleReaction(m, emoji)}
-                  aria-label={`Реакция ${emoji}, ${ids.length} — ${mine ? "убрать" : "поставить"}`}
+                  aria-label={!canWrite ? `Реакция ${emoji}, ${ids.length}` : `Реакция ${emoji}, ${ids.length} — ${mine ? "убрать" : "поставить"}`}
                   aria-pressed={mine}
                   className={cn(
                     "inline-flex items-center gap-1 h-7 px-2 rounded-full text-xs border transition-transform active:scale-90",
@@ -1155,6 +1173,7 @@ function renderContent(text: string, isOwn: boolean) {
 function MessageMenu({
   msg,
   anchor,
+  canWrite,
   canDelete,
   onToggleReaction,
   onReply,
@@ -1167,6 +1186,7 @@ function MessageMenu({
 }: {
   msg: BoardMessage | null;
   anchor: { id: string; rect: DOMRect; own: boolean } | null;
+  canWrite: boolean;
   canDelete: boolean;
   onToggleReaction: (emoji: string) => void;
   onReply: () => void;
@@ -1243,7 +1263,7 @@ function MessageMenu({
         </div>
 
         {/* Реакции — меню остаётся открытым, можно поставить несколько */}
-        <div className="flex justify-between gap-0.5 px-2 py-1.5">
+        {canWrite && <div className="flex justify-between gap-0.5 px-2 py-1.5">
           {REACTIONS.map((emoji) => {
             const mine = !!myId && (msg.reactions[emoji] || []).includes(myId);
             return (
@@ -1263,17 +1283,17 @@ function MessageMenu({
               </button>
             );
           })}
-        </div>
+        </div>}
 
         <div className="border-t border-border/70 p-1 space-y-0.5">
-          <MenuRow icon={<CornerUpLeft className="size-4" />} label="Ответить" onClick={onReply} />
+          {canWrite && <MenuRow icon={<CornerUpLeft className="size-4" />} label="Ответить" onClick={onReply} />}
           <MenuRow icon={<Copy className="size-4" />} label="Копировать" onClick={onCopy} />
-          <MenuRow
+          {canWrite && <MenuRow
             icon={<Pin className={cn("size-4", msg.pinned && "text-amber-500")} />}
             label={msg.pinned ? "Открепить" : "Закрепить"}
             onClick={onPin}
-          />
-          {isOwn && <MenuRow icon={<Pencil className="size-4" />} label="Изменить" onClick={onEdit} />}
+          />}
+          {canWrite && isOwn && <MenuRow icon={<Pencil className="size-4" />} label="Изменить" onClick={onEdit} />}
           {canDelete &&
             (confirmDel ? (
               <div className="flex items-center gap-1 p-1">
@@ -1362,7 +1382,7 @@ function EmptyChat({ canWrite, onStarter }: { canWrite: boolean; onStarter: (s: 
       <div className="text-4xl mb-3">🏕️</div>
       <p className="text-sm font-medium">Здесь пока тихо</p>
       <p className="text-xs text-muted-foreground mt-1 max-w-60">
-        {canWrite ? "Начните разговор — это займёт секунду" : "Войдите, чтобы написать первое сообщение"}
+        {canWrite ? "Договоритесь о встрече или предложите план на день." : "Здесь появятся сообщения участников поездки."}
       </p>
       {canWrite && (
         <div className="flex flex-wrap justify-center gap-1.5 mt-4">

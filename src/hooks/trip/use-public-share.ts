@@ -40,7 +40,7 @@ function normalize(d: Partial<PublicShareState> | null): PublicShareState {
   };
 }
 
-export function usePublicShare(tripId: string) {
+export function usePublicShare(tripId: string, enabled = true) {
   const qc = useQueryClient();
 
   const query = useQuery<PublicShareState>({
@@ -50,8 +50,14 @@ export function usePublicShare(tripId: string) {
       if (!r.ok) throw new Error("fetch share state failed");
       return normalize(await r.json());
     },
-    enabled: !!tripId,
-    staleTime: 30_000,
+    enabled: !!tripId && enabled,
+    staleTime: 0,
+    refetchInterval: (q) => {
+      const current = q.state.data;
+      if (!current?.enabled || current.expired || !current.expiresAt) return false;
+      const left = Date.parse(current.expiresAt) - Date.now();
+      return Math.min(2_147_483_647, Math.max(1000, left + 100));
+    },
   });
 
   const update = useMutation({
@@ -67,12 +73,13 @@ export function usePublicShare(tripId: string) {
     onSuccess: (state) => qc.setQueryData(["trip-share", tripId], state),
   });
 
+  const state = query.isError ? undefined : query.data;
   return {
-    state: query.data,
+    state,
     isLoading: query.isLoading,
     isError: query.isError,
     refetch: query.refetch,
-    url: publicShareUrl(query.data?.token),
+    url: state?.enabled && !state.expired ? publicShareUrl(state.token) : "",
     update: update.mutate,
     updating: update.isPending,
   };

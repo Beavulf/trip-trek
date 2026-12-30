@@ -17,12 +17,11 @@ export function AiKeyHelp({ className }: { className?: string }) {
     <div className={className}>
       <div className="space-y-2 text-xs leading-relaxed text-muted-foreground">
         <p>
-          <b className="text-foreground">Что это.</b> Ключ ИИ — пароль для доступа к нейросети. ИИ-функции TripTrek (рассказ о
-          поездке, планировщик маршрута, разговорник, советы шефа, места рядом) работают на вашем собственном ключе: вы сами
-          выбираете нейросеть и платите ей напрямую. Общего ключа в бете нет.
+          Ключ даёт TripTrek доступ к выбранному вами сервису ИИ. Сервис обрабатывает данные,
+          нужные для ответа, и может брать плату за запросы. Не публикуйте ключ в чате.
         </p>
         <div>
-          <b className="text-foreground">Где взять.</b>
+          <b className="text-foreground">Как подключить</b>
           <ol className="list-decimal pl-5 mt-1 space-y-1">
             <li>
               Выберите сервис, который даёт доступ к нейросетям по API в формате OpenAI. Например{" "}
@@ -36,7 +35,7 @@ export function AiKeyHelp({ className }: { className?: string }) {
               ))}
               .
             </li>
-            <li>Зарегистрируйтесь, пополните баланс на пару долларов и создайте ключ — строку вида «sk-…». Один рассказ о поездке обычно стоит копейки.</li>
+            <li>Проверьте тариф сервиса и создайте ключ в его личном кабинете.</li>
             <li>
               Вставьте ключ в Профиль → Ключ ИИ и нажмите «Сохранить и проверить». Если ключ не от OpenAI, укажите ещё адрес сервиса
               (Base URL) и модель, они есть в его документации.
@@ -66,16 +65,21 @@ export function AiKeyCard() {
         </div>
         <div className="min-w-0">
           <h2 id="ai-key-title" className="text-sm font-semibold">Подключите свой ключ ИИ</h2>
-          <p className="text-xs text-muted-foreground">Без него вы получите только черновик по данным поездки</p>
+          <p className="text-xs text-muted-foreground">Без ключа можно собрать черновик из данных поездки.</p>
         </div>
       </div>
-      <AiKeyHelp />
-      <Link
-        href="/profile?ai=1"
-        className="inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground active:scale-[0.98] transition-transform"
-      >
-        Ввести ключ в профиле
-      </Link>
+      <div className="flex flex-wrap gap-2">
+        <Link
+          href="/profile?ai=1"
+          className="inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground active:scale-[0.98] transition-transform"
+        >
+          Ввести ключ в профиле
+        </Link>
+        <details className="min-w-0 flex-1 basis-32 open:basis-full">
+          <summary className="flex min-h-11 cursor-pointer items-center justify-center rounded-xl border border-border px-2 text-center text-sm font-medium hover:bg-accent">Где взять ключ</summary>
+          <AiKeyHelp className="mt-3" />
+        </details>
+      </div>
     </section>
   );
 }

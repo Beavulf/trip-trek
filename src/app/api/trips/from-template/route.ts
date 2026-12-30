@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
 import { TRIP_TEMPLATES } from "@/lib/trip-templates";
 import { requireUser } from "@/lib/api-auth";
-import { isPremiumUser } from "@/lib/premium";
-import { getPlanLimits } from "@/lib/app-config";
+import { tripCreateGate } from "@/lib/app-config";
 import { dayDateFor, dayEndFor } from "@/lib/trip-days";
 
 // POST /api/trips/from-template — создать поездку из шаблона (owner = session)
@@ -25,14 +23,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "template not found" }, { status: 404 });
     }
 
-    const user = await db.user.findUnique({ where: { id: userId } });
-    if (!user) return NextResponse.json({ error: "user not found" }, { status: 404 });
-
-    // Лимит из AppSettings, а не хардкод «1»: админ управляет freeTripLimit
-    // (аудит 2026-09-12: здесь константа расходилась с настройкой)
-    const maxTrips = isPremiumUser(user) ? Infinity : (await getPlanLimits()).maxTrips;
-
-    // Create trip with all template data
     // дата старта от клиента (YYYY-MM-DD), иначе — сегодня
     // Те же формулы, что у поездки «с нуля»: раньше конец считался как старт + N суток и уходил
     // на день за последний день маршрута, поэтому поездка длилась на сутки дольше своих дней
@@ -40,13 +30,7 @@ export async function POST(req: NextRequest) {
     const startDate = dayDateFor(parsed && !isNaN(parsed.getTime()) ? parsed : new Date(), 1);
     const endDate = dayEndFor(startDate, template.totalDays);
 
-    // Лимит + create в одной транзакции: меньше гонки double-click и никакой
-    // полусобранной поездки (дни+места+блюда+фразы — атомарно, Phase 3)
-    const trip = await db.$transaction(async (tx) => {
-      const tripCount = await tx.tripMember.count({ where: { userId, role: "owner" } });
-      if (tripCount >= maxTrips) {
-        throw new Error("LIMIT_REACHED");
-      }
+    const result = await tripCreateGate(userId, async (tx, user) => {
       const trip = await tx.trip.create({
       data: {
       title: customTitle || template.title,
@@ -147,6 +131,14 @@ export async function POST(req: NextRequest) {
       return trip;
     });
 
+    if (!result.ok) {
+      if (result.status === 403) {
+        return NextResponse.json({ error: "Лимит поездок исчерпан. Перейдите на Premium.", upgrade: true }, { status: 403 });
+      }
+      return NextResponse.json(result.body, { status: result.status });
+    }
+
+    const { trip } = result;
     return NextResponse.json({
       id: trip.id,
       title: trip.title,
@@ -155,12 +147,6 @@ export async function POST(req: NextRequest) {
       message: `Поездка "${trip.title}" создана из шаблона!`,
     });
   } catch (e) {
-    if (e instanceof Error && e.message === "LIMIT_REACHED") {
-      return NextResponse.json({
-        error: "Лимит поездок исчерпан. Перейдите на Premium.",
-        upgrade: true,
-      }, { status: 403 });
-    }
     console.error("Create from template error:", e);
     return NextResponse.json({ error: "Failed to create trip from template" }, { status: 500 });
   }

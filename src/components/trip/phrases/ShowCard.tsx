@@ -3,7 +3,7 @@
 // Show-режим: фраза во весь экран — покажи телефон таксисту/продавцу.
 // Свайп ←/→ или стрелки листают текущую выборку, 🔊 говорит, 🐢 медленно.
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Volume2, Turtle, Star, ChevronLeft, ChevronRight, Copy } from "lucide-react";
@@ -33,14 +33,14 @@ export function ShowCard({
 
   useEffect(() => stopSpeaking, []);
 
-  const go = (delta: number) => {
+  const go = useCallback((delta: number) => {
     const next = index + delta;
     if (next < 0 || next >= phrases.length) return;
     stopSpeaking();
     setSpeaking(false);
     buzz();
     onIndexChange(next);
-  };
+  }, [index, phrases.length, onIndexChange]);
 
   // Клавиатура: стрелки листают, Escape закрывает
   useEffect(() => {
@@ -51,8 +51,7 @@ export function ShowCard({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, phrases.length]);
+  }, [go, onClose]);
 
   const speak = (slow = false) => {
     if (!phrase || speaking) return;

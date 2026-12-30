@@ -420,23 +420,14 @@
   50% { box-shadow: 0 0 0 9px rgba(59, 130, 246, 0); }
 }
 
-/* Полноэкранная карта: прячем хром приложения (шапка/FAB), т.к. обёртка
-   вкладки создаёт stacking context и перекрыть её z-index'ом нельзя */
+/* Для карты во весь экран и чата высота считается по видимой части окна. */
 body.map-fs header,
 body.map-fs footer,
-body.map-fs button[aria-label="Быстрое добавление"] {
+body.chat-dock footer {
   display: none !important;
 }
-
-/* === Чат-док: чат занимает экран целиком под шапкой ===
-   FAB и футер мешают композеру — прячем; нижний паддинг main обнуляем,
-   т.к. высоту дока считает сам чат (100dvh - шапка). */
 body.chat-dock main {
   padding-bottom: 0 !important;
-}
-body.chat-dock footer,
-body.chat-dock button[aria-label="Быстрое добавление"] {
-  display: none !important;
 }
 
 /* Подсветка сообщения при переходе из рельсы закреплённых или из цитаты */
@@ -565,13 +556,114 @@ body.chat-dock button[aria-label="Быстрое добавление"] {
   }
 }
 
-/* Анимации появления */
-@keyframes fade-up {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
+/* На краю полосы видна подсказка о продолжении, а у начала и конца
+   крайняя вкладка читается целиком. Ширина полосы при прокрутке постоянна. */
+.trip-nav {
+  --rail-start: 18px;
+  --rail-end: 22px;
 }
-.animate-fade-up {
-  animation: fade-up 0.4s ease both;
+.trip-nav[data-start] { --rail-start: 0px; }
+.trip-nav[data-end] { --rail-end: 0px; }
+.trip-rail {
+  mask-image: linear-gradient(to right, transparent, black var(--rail-start), black calc(100% - var(--rail-end)), transparent);
+}
+.trip-nav[data-start] .rail-prev, .trip-nav[data-end] .rail-next {
+  visibility: hidden;
+}
+/* Установленное приложение. В обычной вкладке остаётся прокручиваемая верхняя навигация. */
+.trip-nav .dock-label { display: none; }
+@media (max-width: 639px) {
+  html[data-trip-app] {
+    --app-header-offset: calc(57px + var(--safe-top));
+    --trip-dock: calc(65px + var(--safe-bottom));
+  }
+  html[data-trip-app]:has(.trip-shell) [data-sonner-toaster][data-y-position="bottom"] {
+    bottom: calc(var(--trip-dock) + 10px);
+  }
+  html[data-trip-app] .trip-shell {
+    padding-bottom: var(--trip-dock);
+    scroll-padding-bottom: var(--trip-dock);
+  }
+  html[data-trip-app]:has(.trip-shell) { scroll-padding-bottom: var(--trip-dock); }
+  html[data-trip-app] .trip-nav {
+    position: fixed;
+    inset: auto 0 0;
+    height: var(--trip-dock);
+    padding: 5px 5px calc(5px + var(--safe-bottom));
+    display: flex;
+    gap: 1px;
+    background: var(--card);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -3px 14px #30190308;
+  }
+  html[data-trip-app] .trip-rail { display: contents; mask-image: none; }
+  html[data-trip-app] .trip-rail > *,
+  html[data-trip-app] .trip-nav [data-tab] > span:nth-child(3),
+  html[data-trip-app] .trip-nav .rail-prev,
+  html[data-trip-app] .trip-nav .rail-next { display: none; }
+  html[data-trip-app] .trip-nav :is([data-tab="dashboard"],[data-tab="itinerary"],[data-tab="map"],.dock-all) {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    gap: 4px;
+    height: 100%;
+    padding: 0;
+    font-size: clamp(11px, 3.1vw, 13px);
+    line-height: 1.15;
+    background: transparent;
+    color: var(--muted-foreground);
+  }
+  html[data-trip-app] .trip-nav :is([aria-current="page"],.dock-all[data-active="true"]) {
+    color: var(--foreground);
+    font-weight: 650;
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+  }
+  html[data-trip-app] .trip-nav :is([aria-current="page"],.dock-all[data-active="true"]) svg { color: var(--primary); }
+  html[data-trip-app] .trip-nav .dock-label { display: inline; }
+  html[data-trip-app] .trip-nav [data-tab] svg { width: 21px; height: 21px; }
+  html[data-trip-app] .trip-nav .dock-add { order: 1; margin: 0 clamp(4px,2.4vw,16px); border-radius: 16px; }
+  html[data-trip-app] .trip-nav [data-tab="map"] { order: 2; }
+  html[data-trip-app] .trip-nav .dock-all { order: 3; }
+  html[data-trip-app] body.map-fs .trip-shell { padding-bottom: 0; }
+}
+@media (max-width: 639px) and (max-height: 540px) {
+  html[data-trip-app]:has(main :is(input,textarea,[contenteditable="true"]):focus) { --trip-dock: 0px; }
+  html[data-trip-app] body:has(main :is(input,textarea,[contenteditable="true"]):focus) .trip-nav { display:none; }
+}
+/* Старый экран виден до готовности нового. Линия закреплена под шапкой,
+   не сдвигает содержимое и не вспыхивает при мгновенном переходе. */
+.tab-progress {
+  position: fixed;
+  z-index: 20;
+  top: var(--header-h, 107px);
+  inset-inline: 0;
+  height: 3px;
+  pointer-events: none;
+  background: var(--primary);
+}
+@keyframes tab-progress {
+  0% { transform: scaleX(0.06); }
+  100% { transform: scaleX(0.94); }
+}
+@keyframes fade-up {
+  from { opacity: 0.9; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .animate-fade-up { animation: fade-up 120ms ease-out; }
+  .trip-tab .animate-fade-up { animation: none; }
+  .tab-progress {
+    transform-origin: left;
+    animation: tab-progress 2s cubic-bezier(0.1, 0.7, 0.15, 1) both;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html, .scroll-smooth { scroll-behavior: auto; }
+  [data-slot="dialog-content"], [data-slot="dialog-overlay"],
+  [data-slot="sheet-content"], [data-slot="sheet-overlay"] { animation-duration: 1ms !important; }
 }
 
 /* Скрыть у ZoomControl на мобиле лишнее */
@@ -696,12 +788,51 @@ body.chat-dock button[aria-label="Быстрое добавление"] {
   animation: shimmer 1.8s infinite linear;
 }
 
+/* Подсказка не должна выходить за края экрана. */
+@media (max-width: 600px) {
+  [data-sonner-toaster][data-y-position="bottom"][data-x-position="left"] {
+    bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+  }
+  [data-sonner-toaster][data-x-position="left"] [data-sonner-toast][data-styled="true"] {
+    width: calc(100vw - var(--mobile-offset-left, 16px) - var(--mobile-offset-right, 16px));
+  }
+  [data-sonner-toaster][data-x-position="left"] [data-sonner-toast][data-styled="true"] [data-content] {
+    padding: 8px 10px !important;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Пока указатель находится над уведомлением, Sonner приостанавливает таймер.
+   Сообщение о вступлении участника не должно блокировать поиск в шапке. */
+body:has(.trip-nav) [data-sonner-toaster][data-y-position="top"] {
+  top: calc(var(--header-h, 107px) + 8px);
+}
+[data-sonner-toast][data-type="success"]:not(:has([data-button])) {
+  pointer-events: none;
+}
+[data-sonner-toast][data-type="success"] [data-close-button] {
+  pointer-events: auto;
+}
+/* В свёрнутой стопке Sonner рисует нижние карточки без текста. Если
+   скрыть только верхнюю, над полями останется пустая плашка. Ошибки,
+   предупреждения и действия (включая «Вернуть») остаются доступны. */
+body:has([aria-modal="true"]) [data-sonner-toaster]:not(:has([data-button], [data-sonner-toast]:not([data-type="success"]))) > [data-sonner-toast] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* === Sonner toast: кнопка закрытия справа как часть info-блока ===
    Перебиваем позиционирование sonner (position: absolute, top: 0, transform translate(-35%,-35%))
    высокоспецифичным селектором. Внутри тоста flex-контейнер [data-sonner-toast] содержит
    [data-close-button] (1-й ребёнок), [data-content], [data-button] — ставим close-button
    в конец потока через order, и делаем его flex-child с фиксированной шириной, чтобы он
    был полноценной правой частью элемента уведомления. */
+/* Если окно открыли уже после появления подсказки, она не должна перекрывать кнопки.
+   Статусы сохранения и сообщения об ошибках продолжают отображаться. */
+body:has([aria-modal="true"]) [data-sonner-toast].tt-tour-offer {
+  display: none !important;
+}
+
 [data-sonner-toast][data-styled='true'] {
   display: flex !important;
   align-items: stretch !important;

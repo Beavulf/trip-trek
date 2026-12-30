@@ -3,12 +3,12 @@
 
 import type { TourRole } from "./onboarding-content";
 import type { OnboardingState } from "./onboarding-state";
-import { UPDATES, type UpdateActionKind, type UpdateArea, type UpdateEntry } from "./updates-content";
+import type { UpdateActionKind, UpdateArea, UpdateEntry } from "./updates-content";
 
 export type UpdatesScope = "trip" | "split";
 
 /** Записи для окна колокольчика поездки или «Сочтёмся», новые сверху */
-export function updatesFor(scope: UpdatesScope, entries: UpdateEntry[] = UPDATES): UpdateEntry[] {
+export function updatesFor(scope: UpdatesScope, entries: UpdateEntry[]): UpdateEntry[] {
   const ok = (a: UpdateArea) => a === "all" || a === scope;
   return entries.filter((u) => ok(u.area)).sort((a, b) => (a.date === b.date ? 0 : a.date < b.date ? 1 : -1));
 }
@@ -17,7 +17,7 @@ export function updatesFor(scope: UpdatesScope, entries: UpdateEntry[] = UPDATES
  * Не прочитана ли запись. Новичку история не нужна: всё, что вышло в день его
  * регистрации и раньше, считается прочитанным без единой записи на сервер.
  */
-export function isUpdateUnread(entry: UpdateEntry, state: OnboardingState, joinedAt: string | null | undefined): boolean {
+export function isUpdateUnread(entry: Pick<UpdateEntry, "id" | "date">, state: OnboardingState, joinedAt: string | null | undefined): boolean {
   if (state.updatesRead.includes(entry.id)) return false;
   if (joinedAt) {
     const t = Date.parse(joinedAt);

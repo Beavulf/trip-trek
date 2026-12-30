@@ -2,11 +2,8 @@ import type { NextConfig } from "next";
 import pkg from "./package.json";
 
 const nextConfig: NextConfig = {
-  output: "standalone",
-  // Шрифты PDF-экспорта читаются с диска в рантайме (src/lib/pdf/route-pdf.ts).
-  // Сейчас прод их получает копией src/lib из Dockerfile (standalone-раскладка
-  // не используется); этот ключ — страховка на случай перехода на .next/standalone,
-  // чтобы шрифты тогда не потерялись молча.
+  // Запускаем собственный Bun-сервер с Socket.IO и загруженными файлами.
+  // Шрифты PDF нужны в рантайме, в контейнере их также доставляет COPY src/lib.
   outputFileTracingIncludes: {
     "/api/export/pdf": ["./src/lib/pdf/fonts/**"],
   },

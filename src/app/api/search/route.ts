@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { requireTripMember } from "@/lib/api-auth";
+import { EXPENSE_CATEGORIES } from "@/lib/types";
 import { currencySymbol } from "@/lib/currencies";
 import { userRateLimit } from "@/lib/rate-limit";
 
 // GET /api/search?q=…&tripId=… — поиск только внутри поездки участника.
-// Фильтрация в JS: SQLite LIKE регистронезависим только для ASCII,
-// для кириллицы/иероглифов сравниваем нижние регистры на стороне приложения.
+// Сверяем слова сразу по нескольким полям. Для выдачи не нужны полные записи.
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const q = searchParams.get("q")?.trim().toLowerCase() ?? "";
@@ -47,13 +47,13 @@ export async function GET(req: NextRequest) {
   }> = [];
 
   const [days, places, phrases, foods, expenses, journals, lodgings] = await Promise.all([
-    db.day.findMany({ where: { tripId }, orderBy: { dayNumber: "asc" } }),
-    db.place.findMany({ where: { tripId } }),
-    db.phrase.findMany({ where: { tripId } }),
-    db.foodItem.findMany({ where: { tripId } }),
-    db.expense.findMany({ where: { tripId } }),
-    db.journalEntry.findMany({ where: { tripId } }),
-    db.lodging.findMany({ where: { tripId }, orderBy: { checkIn: "asc" } }),
+    db.day.findMany({ where: { tripId }, select: { id: true, dayNumber: true, city: true, cityKey: true, title: true }, orderBy: { dayNumber: "asc" } }),
+    db.place.findMany({ where: { tripId }, select: { id: true, dayId: true, name: true, description: true, address: true, notes: true } }),
+    db.phrase.findMany({ where: { tripId }, select: { id: true, ru: true, cn: true, pinyin: true } }),
+    db.foodItem.findMany({ where: { tripId }, select: { id: true, name: true, nameCn: true, description: true, place: true, emoji: true, price: true } }),
+    db.expense.findMany({ where: { tripId }, select: { id: true, description: true, category: true, amount: true } }),
+    db.journalEntry.findMany({ where: { tripId }, select: { id: true, content: true, mood: true, dayId: true } }),
+    db.lodging.findMany({ where: { tripId }, select: { id: true, name: true, nameLocal: true, city: true, address: true, bookingRef: true, notes: true }, orderBy: { checkIn: "asc" } }),
   ]);
 
   const dayById = new Map(days.map((d) => [d.id, d]));
@@ -116,12 +116,13 @@ export async function GET(req: NextRequest) {
   }
 
   for (const e of expenses) {
-    if (!matches([e.description, e.category])) continue;
+    const category = EXPENSE_CATEGORIES[e.category]?.label ?? e.category;
+    if (!matches([e.description, e.category, category])) continue;
     results.push({
       id: `expense-${e.id}`,
       type: "expense",
       title: e.description,
-      subtitle: `${sym}${e.amount} · ${e.category}`,
+      subtitle: `${sym}${e.amount} · ${category}`,
       meta: "Трата",
       icon: "💸",
     });

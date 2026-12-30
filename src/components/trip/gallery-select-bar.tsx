@@ -90,7 +90,7 @@ export function GallerySelectBar({
         <button
           type="button"
           onClick={onFavorite}
-          disabled={pending}
+          disabled={pending || !count}
           className={cn(actionBtn, allFavorite && "bg-amber-400/15 border-amber-400/50")}
         >
           <Star className={cn("size-4", allFavorite && "fill-amber-400 text-amber-500")} />
@@ -99,7 +99,7 @@ export function GallerySelectBar({
         <button
           type="button"
           onClick={onHidden}
-          disabled={pending}
+          disabled={pending || !deletable}
           className={cn(actionBtn, allHidden && "bg-sky-400/15 border-sky-400/50")}
         >
           {allHidden ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
@@ -117,21 +117,24 @@ export function GallerySelectBar({
         </button>
       </div>
 
+      {deletableCount < count && (
+        <p className="px-1 text-xs text-muted-foreground">Удаление и видимость для гостей доступны только для своих фото.</p>
+      )}
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Удалить {count} {plural(count, "кадр", "кадра", "кадров")}?
+              Удалить {deletableCount} {plural(deletableCount, "кадр", "кадра", "кадров")}?
             </AlertDialogTitle>
             <AlertDialogDescription>
               {deletableCount < count
-                ? `Ваши кадры среди выбранных: ${deletableCount}. Чужие кадры вам удалить не дадут — они будут пропущены.`
+                ? "Удалятся только ваши фото. Снимки других участников останутся в галерее. Отменить удаление нельзя."
                 : "Кадры исчезнут у всех участников поездки. Отменить удаление нельзя."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Отмена</AlertDialogCancel>
-            <AlertDialogAction onClick={onDelete}>Удалить</AlertDialogAction>
+            <AlertDialogAction disabled={pending || !deletable} onClick={onDelete}>Удалить</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

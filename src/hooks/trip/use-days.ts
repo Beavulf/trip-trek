@@ -1,20 +1,19 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { getTripId } from "./trip-id";
 import { invalidateRouteData } from "@/lib/query-keys";
 import { trackFirstDayAdded } from "@/lib/trip-analytics";
 
 export function useAddDay() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (data: { city?: string; cityKey?: string; title?: string; accentColor?: string }) => {
+    mutationFn: async (data: { tripId: string; city?: string; cityKey?: string; title?: string; accentColor?: string }) => {
       const r = await fetch("/api/days", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...data, tripId: getTripId() }),
+        body: JSON.stringify(data),
       });
-      if (!r.ok) throw new Error("add day failed");
+      if (!r.ok) throw new Error(r.status === 403 ? "Нет доступа к изменению маршрута" : "Не удалось добавить день");
       return r.json();
     },
     onSuccess: (data) => {
@@ -49,7 +48,7 @@ export function useUpdateDay() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, ...data }),
       });
-      if (!r.ok) throw new Error("update day failed");
+      if (!r.ok) throw new Error(r.status === 403 ? "Нет доступа к изменению маршрута" : "Не удалось сохранить день");
       return r.json();
     },
     onSuccess: () => invalidateRouteData(qc),

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { rateLimitMiddleware } from "@/lib/rate-limit";
-import { PUBLIC_PHOTO_WHERE, activeShareWhere } from "@/lib/public-share";
+import { PUBLIC_PHOTO_WHERE, activeShareWhere, publicPhotoUrls } from "@/lib/public-share";
 import {
   PUBLIC_PHOTO_ORDER,
   decodePhotoCursor,
@@ -39,17 +39,15 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ token: stri
   let after: PhotoPosition | null = null;
   if (raw) {
     after = decodePhotoCursor(raw);
-    if (!after) return NextResponse.json({ error: "Кривой курсор" }, { status: 400 });
+    if (!after) return NextResponse.json({ error: "Не удалось найти следующую порцию фото" }, { status: 400 });
   }
 
   const photos = await db.photo.findMany({
-    where: { tripId: trip.id, ...PUBLIC_PHOTO_WHERE, ...(after ? photosAfter(after) : {}) },
+    where: { tripId: trip.id, trip: activeShareWhere(token), ...PUBLIC_PHOTO_WHERE, ...(after ? photosAfter(after) : {}) },
     orderBy: PUBLIC_PHOTO_ORDER,
     take: PAGE_SIZE,
     select: {
       id: true,
-      url: true,
-      thumbUrl: true,
       width: true,
       height: true,
       caption: true,
@@ -67,8 +65,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ token: stri
     {
       photos: photos.map((p) => ({
         id: p.id,
-        url: p.url,
-        thumbUrl: p.thumbUrl ?? p.url,
+        ...publicPhotoUrls(token, p.id),
         width: p.width,
         height: p.height,
         caption: p.caption,
@@ -86,4 +83,22 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ token: stri
     },
     { headers: { "Cache-Control": "no-store" } },
   );
+}
+
+// Лёгкая проверка при возврате на вкладку. Не расходует лимит порций галереи.
+export async function HEAD(req: NextRequest, ctx: { params: Promise<{ token: string }> }) {
+  const limited = rateLimitMiddleware(req, "share-status", 120, 60_000);
+  if (limited) return limited;
+  const { token } = await ctx.params;
+  const trip = await db.trip.findFirst({
+    where: activeShareWhere(token),
+    select: { shareAllowDownload: true, shareExpiresAt: true, _count: { select: { photos: { where: PUBLIC_PHOTO_WHERE } } } },
+  });
+  const headers = new Headers({ "Cache-Control": "private, no-store" });
+  if (trip) {
+    headers.set("X-Photos-Count", String(trip._count.photos));
+    headers.set("X-Photos-Download", String(trip.shareAllowDownload));
+    headers.set("X-Share-Expires", trip.shareExpiresAt?.toISOString() ?? "");
+  }
+  return new Response(null, { status: trip ? 200 : 404, headers });
 }

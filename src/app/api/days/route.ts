@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { requireTripEditor } from "@/lib/api-auth";
+import { lockTripCalendar } from "@/lib/trip-calendar";
 import { dayDateFor, dayEndFor } from "@/lib/trip-days";
 import { publish } from "@/lib/ws-bus";
 import { claimFirstDayAdded } from "@/lib/trip-activation";
@@ -18,24 +19,18 @@ export async function POST(req: NextRequest) {
 
   if (!tripId) return NextResponse.json({ error: "tripId required" }, { status: 400 });
 
-  const trip = await db.trip.findUnique({ where: { id: tripId }, select: { startDate: true, totalDays: true } });
-  if (!trip) return NextResponse.json({ error: "trip not found" }, { status: 404 });
-
-  // Найти максимальный dayNumber
-  const maxDay = await db.day.findFirst({
-    where: { tripId },
-    orderBy: { dayNumber: "desc" },
-    select: { dayNumber: true, date: true },
-  });
-
-  const newDayNumber = (maxDay?.dayNumber ?? 0) + 1;
-  // Дата дня N канонична: старт поездки + (N−1) суток — день 1 совпадает со стартом,
-  // а новые дни не наследуют сдвинутые даты соседей.
-  const newDate = dayDateFor(new Date(trip.startDate), newDayNumber);
-
   // create+trip.update+claim атомарно — как places: claim «первый день blank-поездки»
   // — единственный способ показать цель first_day_added ровно один раз на поездку
-  const { day, firstDayAdded } = await db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
+    const trip = await lockTripCalendar(tx, tripId);
+    if (!trip) return null;
+    const maxDay = await tx.day.findFirst({
+      where: { tripId },
+      orderBy: { dayNumber: "desc" },
+      select: { dayNumber: true },
+    });
+    const newDayNumber = (maxDay?.dayNumber ?? 0) + 1;
+    const newDate = dayDateFor(trip.startDate, newDayNumber);
     const day = await tx.day.create({
       data: {
         tripId,
@@ -60,6 +55,8 @@ export async function POST(req: NextRequest) {
     const firstDayAdded = await claimFirstDayAdded(tx, tripId);
     return { day, firstDayAdded };
   });
+  if (!result) return NextResponse.json({ error: "trip not found" }, { status: 404 });
+  const { day, firstDayAdded } = result;
 
   // Молчаливая инвалидация (place:updated не входит в NOTIFICATION_MAP) —
   // чужие участники рефетчат маршрут и поездку
@@ -79,35 +76,38 @@ export async function DELETE(req: NextRequest) {
   const { user, response } = await requireTripEditor(req, day.tripId);
   if (response) return response;
 
-  // Не даём удалить если это единственный день
-  const count = await db.day.count({ where: { tripId: day.tripId } });
-  if (count <= 1) {
-    return NextResponse.json({ error: "Нельзя удалить единственный день" }, { status: 400 });
-  }
+  const result = await db.$transaction(async (tx) => {
+    const trip = await lockTripCalendar(tx, day.tripId);
+    if (!trip) return "missing";
+    const days = await tx.$queryRaw<{ id: string; dayNumber: number; title: string }[]>`
+      SELECT "id", "dayNumber", "title" FROM "Day" WHERE "tripId" = ${day.tripId}
+      ORDER BY "dayNumber", "id" FOR UPDATE
+    `;
+    if (!days.some((d) => d.id === id)) return "missing";
+    if (days.length <= 1) return "only";
 
-  await db.day.delete({ where: { id } });
-
-  // Перенумеруем оставшиеся дни и передатируем по канону (старт + (N−1)),
-  // иначе после удаления середины маршрута номера «уедут» от дат
-  const tripRow = await db.trip.findUnique({ where: { id: day.tripId }, select: { startDate: true } });
-  const remaining = await db.day.findMany({
-    where: { tripId: day.tripId },
-    orderBy: { dayNumber: "asc" },
-  });
-  for (let i = 0; i < remaining.length; i++) {
-    if (remaining[i].dayNumber !== i + 1) {
-      await db.day.update({
-        where: { id: remaining[i].id },
-        data: { dayNumber: i + 1, date: dayDateFor(new Date(tripRow!.startDate), i + 1) },
-      });
+    await tx.day.delete({ where: { id } });
+    const remaining = days.filter((d) => d.id !== id);
+    for (const [i, d] of remaining.entries()) {
+      if (d.dayNumber !== i + 1) {
+        await tx.day.update({
+          where: { id: d.id },
+          data: {
+            dayNumber: i + 1,
+            date: dayDateFor(trip.startDate, i + 1),
+            ...(d.title === `День ${d.dayNumber}` && { title: `День ${i + 1}` }),
+          },
+        });
+      }
     }
-  }
-
-  // Обновим totalDays и endDate (конец последнего дня)
-  await db.trip.update({
-    where: { id: day.tripId },
-    data: { totalDays: remaining.length, endDate: dayEndFor(new Date(tripRow!.startDate), remaining.length) },
+    await tx.trip.update({
+      where: { id: day.tripId },
+      data: { totalDays: remaining.length, endDate: dayEndFor(trip.startDate, remaining.length) },
+    });
+    return "deleted";
   });
+  if (result === "missing") return NextResponse.json({ error: "day not found" }, { status: 404 });
+  if (result === "only") return NextResponse.json({ error: "Нельзя удалить единственный день" }, { status: 400 });
 
   publish(day.tripId, "place:updated", { dayId: id }, user?.id);
   return NextResponse.json({ ok: true });

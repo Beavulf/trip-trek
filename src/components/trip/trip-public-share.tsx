@@ -1,6 +1,8 @@
 "use client";
 
-import { CalendarClock, Copy, Globe, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { resolveShareAction } from "@/lib/share-action";
+import { CalendarClock, Copy, Globe, RefreshCw, Share2, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { usePublicShare, type PublicSharePatch } from "@/hooks/trip/use-public-share";
@@ -21,187 +23,133 @@ const EXPIRY_OPTIONS: { days: number | null; label: string }[] = [
 ];
 
 const fmtDate = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleDateString("ru-RU", { day: "numeric", month: "long" }) : "";
+  iso ? new Date(iso).toLocaleDateString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "";
 
-export function PublicShareSettings({ tripId, canManage = true }: { tripId: string; canManage?: boolean }) {
-  const { state, url, update, updating } = usePublicShare(tripId);
-  const busy = updating;
-
-  const updateWithToast = (patch: PublicSharePatch) => {
-    if (busy) return;
+export function PublicShareSettings({ tripId, canManage = true, tripTitle }: { tripId: string; canManage?: boolean; tripTitle?: string }) {
+  const { state, url, update, updating, isError, refetch } = usePublicShare(tripId);
+  const [confirm, setConfirm] = useState(false);
+  const [copiedManually, setCopiedManually] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("Ссылка скопирована");
+    } catch {
+      setCopiedManually(true);
+    }
+  };
+  const share = async () => {
+    if (resolveShareAction(navigator) === "clipboard") return copy();
+    try {
+      await navigator.share({ title: tripTitle || "TripTrek", url });
+    } catch (e) {
+      if ((e as DOMException)?.name !== "AbortError") await copy();
+    }
+  };
+  const change = (patch: PublicSharePatch, success: string) => {
+    if (!canManage || updating) return;
     update(patch, {
-      onSuccess: () => {
-        if (patch.enabled) toast.success(patch.rotate ? "Свежая ссылка готова — старая закрыта" : "Публичная страница готова 🌍");
-        else if (patch.enabled === false) toast.info("Публичная страница выключена");
-        else if (patch.expiresInDays !== undefined) {
-          toast.success(patch.expiresInDays === null ? "Ссылка теперь бессрочная" : "Срок ссылки обновлён");
-        } else toast.success(patch.allowDownload ? "Гости смогут скачать фото" : "Скачивание для гостей запрещено");
+      onSuccess: (next) => {
+        setConfirm(false);
+        setCopiedManually(false);
+        if (next.enabled && next.expired) toast.info("Чтобы открыть страницу, продлите срок ссылки");
+        else toast.success(success);
       },
-      onError: () => toast.error("Не удалось обновить ссылку"),
+      onError: () => toast.error("Не удалось обновить настройки ссылки"),
     });
   };
 
-  const toggleCls = (on: boolean) =>
-    cn(
-      "relative shrink-0 min-h-7 h-7 w-12 rounded-full transition-colors disabled:opacity-50",
-      on ? "bg-emerald-500" : "bg-muted-foreground/30"
-    );
-  const knobCls = (on: boolean) =>
-    cn("absolute top-1 size-5 rounded-full bg-white shadow transition-all", on ? "left-6" : "left-1");
-
-  // Не-владельцу: ссылка на копирование, без тумблеров/срока/rotate
-  if (!canManage) {
-    if (!state) return null; // ещё грузится — чтобы не мигала заметка «включит владелец»
-    if (!(state.enabled && state.token)) {
-      return (
-        <div className="rounded-2xl border border-border p-3 flex items-center gap-2.5 text-muted-foreground">
-          <Globe className="size-4 shrink-0" />
-          <p className="text-xs leading-snug">
-            Публичный «живой журнал» поездки выключен — включить его может владелец.
-          </p>
-        </div>
-      );
-    }
-    return (
-      <div className="rounded-2xl border border-border p-3 space-y-2.5">
-        <div className="min-w-0">
-          <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground/80">
-            публичный доступ
-          </div>
-          <div className="text-sm font-semibold flex items-center gap-1.5">
-            <Globe className="size-3.5" /> Публичная страница
-          </div>
-        </div>
-        <p className="text-[11px] text-muted-foreground leading-snug">
-          Живой журнал поездки «только смотреть»: фото с подписями, маршрут и карта — без входа в аккаунт.
-        </p>
-        <div className="flex items-center gap-1.5">
-          <code className="flex-1 min-w-0 truncate text-[11px] bg-muted rounded-lg px-2 py-2">{url}</code>
-          <button
-            type="button"
-            onClick={() => {
-              void navigator.clipboard?.writeText(url).then(
-                () => toast.success("Ссылка скопирована — можно отправлять кому угодно"),
-                () => toast.error("Не удалось скопировать")
-              );
-            }}
-            className="shrink-0 size-9 rounded-lg border border-border grid place-items-center hover:bg-muted active:scale-95 transition-transform"
-            aria-label="Скопировать публичную ссылку"
-          >
-            <Copy className="size-3.5" />
-          </button>
-        </div>
-        <p className="text-[11px] text-muted-foreground">Настройки ссылки — у владельца поездки.</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="rounded-2xl border border-border p-3 space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground/80">
-            публичный доступ
-          </div>
-          <div className="text-sm font-semibold flex items-center gap-1.5">
-            <Globe className="size-3.5" /> Публичная страница
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => updateWithToast({ enabled: !state?.enabled })}
-          disabled={busy}
-          aria-pressed={!!state?.enabled}
-          className={toggleCls(!!state?.enabled)}
-          aria-label={state?.enabled ? "Выключить публичную страницу" : "Включить публичную страницу"}
-        >
-          <span className={knobCls(!!state?.enabled)} />
-        </button>
-      </div>
-      <p className="text-[11px] text-muted-foreground leading-snug">
-        Живой журнал поездки «только смотреть»: фото с подписями, маршрут и карта — без входа в аккаунт.
-        Деньги, чат и дневник не показываются.
-      </p>
-      {state?.enabled && state.token && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-1.5">
-            <code className="flex-1 min-w-0 truncate text-[11px] bg-muted rounded-lg px-2 py-2">{url}</code>
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard?.writeText(url).then(
-                  () => toast.success("Ссылка скопирована — можно отправлять кому угодно"),
-                  () => toast.error("Не удалось скопировать")
-                );
-              }}
-              className="shrink-0 size-9 rounded-lg border border-border grid place-items-center hover:bg-muted active:scale-95 transition-transform"
-              aria-label="Скопировать публичную ссылку"
-            >
-              <Copy className="size-3.5" />
-            </button>
-          </div>
-
-          {/* Скачивание фото гостями: ZIP-архив с публичной страницы */}
-          <label className="flex items-center justify-between gap-2 rounded-lg bg-muted/50 px-2.5 py-2">
-            <span className="text-[11px] font-medium leading-snug">
-              Гости могут скачать фото
-              <span className="block text-muted-foreground font-normal">
-                кнопкой «Скачать все фото» на странице
-              </span>
-            </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={state.allowDownload}
-              onClick={() => updateWithToast({ allowDownload: !state.allowDownload })}
-              disabled={busy}
-              className={toggleCls(state.allowDownload)}
-              aria-label={
-                state.allowDownload ? "Запретить гостям скачивать фото" : "Разрешить гостям скачивать фото"
-              }
-            >
-              <span className={knobCls(state.allowDownload)} />
-            </button>
-          </label>
-
-          {/* Срок действия: по умолчанию бессрочно; истёкшая ссылка у гостей закрыта, токен тот же —
-              продлил, и она снова работает */}
-          <div className="rounded-lg bg-muted/50 px-2.5 py-2 space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium">
-              <CalendarClock className="size-3.5" /> Срок действия ссылки
-            </div>
-            <p className={cn("text-[11px] leading-snug", state.expired ? "text-rose-500 font-medium" : "text-muted-foreground")}>
-              {state.expired
-                ? `Срок вышел ${fmtDate(state.expiresAt)} — гости видят «срок закончился». Продлите, чтобы открыть снова.`
-                : state.expiresAt
-                  ? `Действует до ${fmtDate(state.expiresAt)}`
-                  : "Бессрочно"}
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {EXPIRY_OPTIONS.map((o) => (
-                <button
-                  key={String(o.days)}
-                  type="button"
-                  onClick={() => updateWithToast({ expiresInDays: o.days })}
-                  disabled={busy}
-                  className="min-h-8 rounded-full border border-border bg-card px-3 text-[11px] font-medium hover:bg-accent active:scale-95 transition-all disabled:opacity-50"
-                >
-                  {o.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => updateWithToast({ enabled: true, rotate: true })}
-            disabled={busy}
-            className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground underline underline-offset-2"
-          >
-            <RefreshCw className="size-3" /> Новая ссылка — старая перестанет работать
-          </button>
-        </div>
-      )}
+  if (isError) return (
+    <div role="status" className="flex items-center justify-between gap-2 rounded-2xl border p-3 text-sm">
+      Не удалось проверить доступ к странице
+      <button type="button" className="min-h-11 font-medium text-primary" onClick={() => void refetch()}>Повторить</button>
     </div>
+  );
+  if (!state) return <div className="min-h-28 rounded-2xl bg-muted/50" aria-label="Проверяем доступ к странице" role="status" />;
+  const active = !!url;
+  const status = !state.enabled ? "Закрыта" : state.expired ? "Срок ссылки истёк" : state.expiresAt ? `Открыта до ${fmtDate(state.expiresAt)}` : "Открыта бессрочно";
+  return (
+    <section className="space-y-3 rounded-2xl border border-border p-3">
+      <div className="flex items-start gap-2.5">
+        <Globe className="mt-1 size-4 shrink-0 text-muted-foreground" />
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold">Публичная страница</h3>
+          <div className={cn("text-xs", active ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground")}>{status}</div>
+        </div>
+        {canManage && state.enabled && (
+          <button type="button" aria-label="Выключить публичную страницу" disabled={updating} onClick={() => change({ enabled: false }, "Доступ по ссылке закрыт")}
+            className="min-h-11 shrink-0 rounded-xl px-2 text-xs font-medium text-destructive hover:bg-destructive/10">Закрыть доступ</button>
+        )}
+      </div>
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        По ссылке без входа видны маршрут, карта и фото с подписями. Чат, бюджет, дневник и скрытые фото остаются в поездке.
+      </p>
+      {active && (
+        <>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-3 text-sm font-medium text-primary-foreground" onClick={tripTitle !== undefined ? share : copy}>
+              {tripTitle !== undefined ? <><Share2 className="size-4" /> Поделиться…</> : <><Copy className="size-4" /> Скопировать ссылку</>}
+            </button>
+            {tripTitle !== undefined && <button className="grid size-11 place-items-center rounded-xl border hover:bg-muted" aria-label="Скопировать публичную ссылку" type="button" onClick={copy}><Copy className="size-4" /></button>}
+            <a href={url} target="_blank" rel="noopener noreferrer" className="grid size-11 place-items-center rounded-xl border hover:bg-muted" aria-label="Открыть страницу глазами гостя" title="Открыть страницу глазами гостя">
+              <ExternalLink className="size-4" />
+            </a>
+          </div>
+          {copiedManually && (
+            <label className="block text-xs text-muted-foreground">
+              Скопируйте ссылку вручную
+              <input readOnly className="mt-1 min-h-11 w-full rounded-lg border px-2" value={url} onFocus={(e) => e.currentTarget.select()} />
+            </label>
+          )}
+        </>
+      )}
+      {!canManage ? (
+        <p className="text-xs text-muted-foreground">{active ? "Доступом управляет владелец поездки." : "Попросите владельца открыть доступ к странице."}</p>
+      ) : (
+        <fieldset disabled={updating} className="space-y-3 disabled:opacity-70">
+          {state.enabled ? (
+            <div className="space-y-2 border-t pt-3">
+              <div className="flex items-center gap-1.5 text-sm font-medium"><CalendarClock className="size-4" /> Срок действия ссылки</div>
+              <p className="text-xs text-muted-foreground">{state.expired ? "Продлите срок, чтобы прежняя ссылка снова работала." : "Новый срок отсчитывается с момента выбора."}</p>
+              <div className="flex flex-wrap gap-1.5">
+                {EXPIRY_OPTIONS.map((o) => (
+                  <button type="button" key={String(o.days)} onClick={() => change({ expiresInDays: o.days }, "Срок ссылки обновлён")}
+                    className="min-h-10 rounded-full border bg-card px-3 text-xs font-medium transition-colors hover:bg-accent">{o.label}</button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-1">
+              <button type="button" className="min-h-11 w-full rounded-xl bg-primary px-3 text-sm font-medium text-primary-foreground"
+                onClick={() => change({ enabled: true }, "Страница открыта по ссылке")}>
+                {state.token ? "Открыть прежнюю ссылку" : "Включить публичную страницу"}
+              </button>
+              <p className="text-xs leading-relaxed text-muted-foreground">{state.token ? "Все, у кого остался этот адрес, снова смогут открыть страницу." : "Ссылка действует бессрочно. После включения можно задать срок."}</p>
+            </div>
+          )}
+          <button type="button" role="switch" aria-checked={state.allowDownload} onClick={() => change({ allowDownload: !state.allowDownload }, state.allowDownload ? "Кнопки скачивания скрыты" : "Скачивание включено")}
+            className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl bg-muted/60 p-3 text-left">
+            <span className="text-sm font-medium">Скачивание фото и ZIP
+              <span className="mt-0.5 block text-xs font-normal text-muted-foreground">Гость всё равно сможет сохранить фото с экрана.</span>
+            </span>
+            <span className={cn("flex h-6 w-11 shrink-0 items-center rounded-full p-1 transition-colors", state.allowDownload ? "bg-primary" : "bg-muted-foreground/50")}>
+              <span className={cn("size-4 rounded-full bg-white transition-transform", state.allowDownload && "translate-x-5")} />
+            </span>
+          </button>
+          {state.token && (confirm ? (
+            <div className="space-y-2 text-xs">
+              <p>Прежняя ссылка перестанет работать для всех. Понадобится отправить новый адрес.</p>
+              <div className="flex items-center gap-2">
+                <button type="button" className="min-h-11 flex-1 rounded-xl bg-primary px-3 text-primary-foreground" onClick={() => change({ enabled: true, rotate: true }, "Старая ссылка закрыта")}>Создать новую ссылку</button>
+                <button type="button" onClick={() => setConfirm(false)} className="min-h-11 px-2">Отмена</button>
+              </div>
+            </div>
+          ) : (
+            <button type="button" onClick={() => setConfirm(true)} className="inline-flex min-h-11 items-center gap-2 text-xs font-medium text-muted-foreground hover:text-foreground">
+              <RefreshCw className="size-3.5" /> {state.enabled ? "Сменить ссылку" : "Открыть по новой ссылке"}
+            </button>
+          ))}
+        </fieldset>
+      )}
+    </section>
   );
 }

@@ -29,7 +29,7 @@ function phaseText(trip: TripSummary | undefined, today: string): string | null 
 }
 
 export function ChecklistSection({ trip, canEdit, today }: ChecklistSectionProps) {
-  const { data: items, isLoading, error, refetch } = useChecklist();
+  const { data: items, isLoading, isPaused, error, refetch } = useChecklist();
   const [sheet, setSheet] = useState<ChecklistSheetTarget | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
 
@@ -47,11 +47,11 @@ export function ChecklistSection({ trip, canEdit, today }: ChecklistSectionProps
     prevPct.current = pct;
   }, [pct, isLoading, items]);
 
-  if (error && !items) {
+  if (error || (isPaused && !items)) {
     return (
       <div className="rounded-2xl border border-destructive/30 bg-destructive/5 p-4 text-center space-y-2">
         <AlertCircle className="size-6 mx-auto text-destructive" aria-hidden="true" />
-        <p className="text-sm">Не удалось загрузить чек-лист</p>
+        <p className="text-sm">{isPaused ? "На устройстве пока нет копии. Откройте раздел с интернетом." : "Не удалось загрузить чек-лист"}</p>
         <button type="button" onClick={() => refetch()} className="min-h-11 rounded-lg bg-primary px-3 text-xs text-primary-foreground">
           Обновить
         </button>
@@ -129,14 +129,14 @@ export function ChecklistSection({ trip, canEdit, today }: ChecklistSectionProps
         />
       ))}
 
-      {sheet && (
+      {canEdit && sheet && (
         <ChecklistItemSheet
           key={sheet.mode === "edit" ? sheet.item.id : `add-${sheet.category}`}
           target={sheet}
           onClose={() => setSheet(null)}
         />
       )}
-      {templatesOpen && <ChecklistTemplatesSheet items={list} onClose={() => setTemplatesOpen(false)} />}
+      {canEdit && templatesOpen && <ChecklistTemplatesSheet items={list} onClose={() => setTemplatesOpen(false)} />}
     </div>
   );
 }

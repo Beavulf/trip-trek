@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { getTripId, useCurrentTripId } from "./trip-id";
+import { useCurrentTripId } from "./trip-id";
 import { fetchWithOfflineCopy } from "@/lib/offline-copy";
 
 // === Checklist ===
@@ -28,11 +28,13 @@ export function useChecklist() {
       });
     },
     enabled: !!tripId,
+    networkMode: "offlineFirst",
   });
 }
 
 // P1 #8: throw on !ok
 export function useToggleChecklist() {
+  const tripId = useCurrentTripId();
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async ({ id, ...data }: { id: string; done?: boolean; text?: string; category?: string }) => {
@@ -49,7 +51,7 @@ export function useToggleChecklist() {
     },
     // Отметка видна сразу: на слабой сети пункт иначе висел неотмеченным до ответа сервера
     onMutate: async ({ id, ...patch }) => {
-      const key = ["checklist", getTripId()];
+      const key = ["checklist", tripId];
       await qc.cancelQueries({ queryKey: key });
       const previous = qc.getQueryData<ChecklistItem[]>(key);
       qc.setQueryData<ChecklistItem[]>(key, (items) => items?.map((i) => (i.id === id ? { ...i, ...patch } : i)));
@@ -63,6 +65,7 @@ export function useToggleChecklist() {
 }
 
 export function useAddChecklist() {
+  const tripId = useCurrentTripId();
   const qc = useQueryClient();
   return useMutation({
     /** Несколько пунктов — одним запросом: шаблон на 30 пунктов целиком сохранится или не сохранится */
@@ -70,7 +73,7 @@ export function useAddChecklist() {
       const r = await fetch("/api/checklist", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items, tripId: getTripId() }),
+        body: JSON.stringify({ items, tripId }),
       });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) {

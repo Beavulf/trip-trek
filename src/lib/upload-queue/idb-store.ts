@@ -65,8 +65,11 @@ export function createIdbStore(): JobStore {
     async load(): Promise<StoredJob[]> {
       const db = await open();
       const tx = db.transaction([META, BLOBS], "readonly");
-      const metas = (await request(tx.objectStore(META).getAll())) as JobMeta[];
-      const rows = (await request(tx.objectStore(BLOBS).getAll())) as BlobRow[];
+      // Начинаем оба чтения синхронно: Safari может закрыть транзакцию после первого await.
+      const [metas, rows] = await Promise.all([
+        request<JobMeta[]>(tx.objectStore(META).getAll()),
+        request<BlobRow[]>(tx.objectStore(BLOBS).getAll()),
+      ]);
       const byId = new Map(rows.map((r) => [r.id, r]));
       const out: StoredJob[] = [];
       for (const meta of metas) {
@@ -99,5 +102,5 @@ export function createIdbStore(): JobStore {
 
 /** IndexedDB, а если её нет (SSR, редкие браузеры) — память: очередь работает, но не переживёт закрытие. */
 export function createBestStore(): JobStore {
-  return typeof indexedDB === "undefined" ? createMemoryStore() : createIdbStore();
+  return typeof indexedDB === "undefined" ? { ...createMemoryStore(), persistent: false } : createIdbStore();
 }

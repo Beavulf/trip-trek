@@ -50,7 +50,11 @@ export function Budget() {
   const { data: expenses, isLoading: expensesLoading, error: expensesError, refetch: refetchExpenses } = useExpenses();
   const { data: trip, isLoading: tripLoading, error: tripError, refetch: refetchTrip } = useTrip();
   const { data: session } = useAuth();
-  const { setTripSwitcherOpen, budgetView, setBudgetView, budgetAddOpen, setBudgetAddOpen } = useTripStore();
+  const setTripSwitcherOpen = useTripStore((s) => s.setTripSwitcherOpen);
+  const budgetView = useTripStore((s) => s.budgetView);
+  const setBudgetView = useTripStore((s) => s.setBudgetView);
+  const budgetAddOpen = useTripStore((s) => s.budgetAddOpen);
+  const setBudgetAddOpen = useTripStore((s) => s.setBudgetAddOpen);
   const [showBudgetModal, setShowBudgetModal] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
   const [showAllHistory, setShowAllHistory] = useState(false);
@@ -62,7 +66,7 @@ export function Budget() {
     window.scrollTo({ top: 0 });
   };
 
-  // Плавающий «+» просит форму через стор: уходим с вкладки — запрос не должен дожить до возврата
+  // «+» просит форму через стор: уходим с вкладки — запрос не должен дожить до возврата
   useEffect(() => () => setBudgetAddOpen(false), [setBudgetAddOpen]);
 
   // Хуки — ДО всех ранних return'ов, иначе rules-of-hooks.
@@ -79,10 +83,12 @@ export function Budget() {
     [trip?.participants, trip?.formerParticipants, expenses]
   );
 
-  // Форма живёт и на экране ошибки трат: «+» виден всегда и не должен становиться мёртвой кнопкой
+  const member = trip?.participants.find((p) => p.id === currentUserId);
+  const canEdit = !!member && member.role !== "viewer";
+  // Форма живёт и на экране ошибки трат: «+» не должен становиться мёртвой кнопкой
   const addSheet = (
     <MobileBottomSheet
-      open={budgetAddOpen}
+      open={budgetAddOpen && canEdit}
       onOpenChange={setBudgetAddOpen}
       title="Новая трата"
       titleIcon={<Wallet className="size-5 text-primary" />}
@@ -93,7 +99,7 @@ export function Budget() {
 
   if (!tripId) {
     return (
-      <div className="space-y-4 animate-fade-up pb-20">
+      <div className="space-y-4">
         <div className="rounded-3xl p-5 bg-gradient-to-br from-orange-700 to-rose-600 text-white shadow-lg text-center">
           <div className="text-5xl mb-3" aria-hidden="true">💰</div>
           <h1 className="text-xl font-bold">Нет активной поездки</h1>
@@ -154,8 +160,6 @@ export function Budget() {
   const settlements = calculateSettlements(expenses, people);
   // Чистые траты каждого: траты из кошелька минус вернувшиеся переводы (см. SettlementSection)
   const netSpent = calculateNetSpent(expenses, people);
-  // Зритель смотрит, но денег не правит (API режет мутации — не показываем кнопки, ведущие в 403)
-  const canEdit = trip.participants.find((p) => p.id === currentUserId)?.role !== "viewer";
   const sym = currencySymbol(trip.settings.currency);
   const onAdd = canEdit ? () => setBudgetAddOpen(true) : undefined;
   const isGroup = people.length > 1;
@@ -168,7 +172,7 @@ export function Budget() {
     <Tabs
       value={budgetView}
       onValueChange={(v) => openView(v as BudgetView)}
-      className="gap-4 animate-fade-up"
+      className="gap-4"
     >
       <TabsList className="grid h-auto w-full grid-cols-3 gap-1 rounded-2xl p-1 lg:mx-auto lg:max-w-md">
         {VIEWS.map((v) => (
@@ -186,7 +190,7 @@ export function Budget() {
         ))}
       </TabsList>
 
-      {/* Смонтирована всегда: иначе каждый возврат заново считал сумму от нуля и сворачивал раскрытое */}
+      {/* Сохраняем раскрытые блоки сводки при просмотре истории и плана. */}
       <TabsContent value="summary" forceMount className="data-[state=inactive]:hidden">
         <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
           <div className="min-w-0 space-y-4">
@@ -235,7 +239,11 @@ export function Budget() {
                   <h2 id="budget-recent-title" className="text-sm font-semibold">Последние траты</h2>
                   <button
                     type="button"
-                    onClick={() => openView("expenses")}
+                    onClick={() => {
+                      setHistoryFilter("all");
+                      setShowAllHistory(false);
+                      openView("expenses");
+                    }}
                     className="-my-2 flex min-h-11 items-center gap-0.5 text-xs font-medium text-primary hover:underline"
                   >
                     Все траты <ChevronRight className="size-3.5" aria-hidden="true" />
@@ -286,7 +294,7 @@ export function Budget() {
         <BudgetPlanTab expenses={expenses} people={people} currentUserId={currentUserId} canEdit={canEdit} />
       </TabsContent>
 
-      <BudgetEditModal open={showBudgetModal} onOpenChange={setShowBudgetModal} />
+      <BudgetEditModal open={showBudgetModal && canEdit} onOpenChange={setShowBudgetModal} />
       {addSheet}
     </Tabs>
   );

@@ -1,4 +1,4 @@
-# Проверки на каждый push в main и на каждый PR: типы, линтер, юнит-тесты.
+# Проверки PR и main на отдельной БД, включая production-сборку и Chromium.
 # Деплой отсюда не делается — выкатывает владелец на VPS (docker-deploy/DEPLOY.md).
 name: CI
 
@@ -17,7 +17,21 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: triptrek_test
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d triptrek_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:local_ci_only@127.0.0.1:5432/triptrek_test
+      NEXT_TELEMETRY_DISABLED: "1"
     steps:
       # Полная история — для docs:check: на PR он сверяет символы диффа с базой ветки
       - uses: actions/checkout@v4
@@ -46,12 +60,36 @@ jobs:
       - name: Typecheck
         run: bunx tsc --noEmit
 
-      # Ошибки валят сборку, предупреждения (react-hooks/set-state-in-effect) — нет
       - name: Lint
-        run: bun run lint --quiet
+        run: bun run lint
 
-      - name: Unit tests
+      - name: Migrate ephemeral database
+        run: bun run db:deploy
+
+      - name: Unit and PostgreSQL tests
         run: bun run test
+        env:
+          SPLIT_TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
+
+      - name: Dates in three time zones
+        run: bun run test:tz
+
+      - name: Production build
+        run: bun run build
+
+      - name: Browser smoke
+        env:
+          PORT: "3339"
+          NEXTAUTH_URL: http://localhost:3339
+          TRIPTREK_SMOKE_URL: http://localhost:3339
+        run: |
+          bunx playwright install --with-deps chromium
+          export NEXTAUTH_SECRET="$(node -p "require('crypto').randomBytes(32).toString('hex')")"
+          NODE_ENV=production bun server.ts &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl --retry 30 --retry-connrefused --retry-delay 1 -fsS "$NEXTAUTH_URL/api/health"
+          bun run test:browser
 
       # Доки не разошлись с кодом: пути/ссылки/§-разделы, гейт свежести AGENTS.md
       # и упоминание символов из диффа (роуты/модели/скрипты) в профильных доках

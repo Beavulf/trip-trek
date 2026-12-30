@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { InstallAppRow } from "./InstallApp";
 import { useRouter } from "next/navigation";
-import { MotionConfig, motion } from "framer-motion";
+import { MotionConfig } from "framer-motion";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth as useSession } from "@/hooks/use-auth";
+import { SessionError } from "@/components/auth/session-error";
 import { ChevronLeft, Loader2, LogOut } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -32,28 +34,30 @@ import { EditProfileSheet } from "./EditProfileSheet";
 import { FeedbackSheet } from "@/components/trip/feedback/feedback-sheet";
 import { useAdminStats } from "@/hooks/use-admin-stats";
 import { clearOfflineData } from "@/lib/offline-copy";
+import { detachPushForSignOut } from "@/lib/device-push";
+import { pendingExpenseCount } from "@/lib/budget/offline-expenses";
 
 // Предел размера фото профиля — как на сервере (api/user/avatar)
 const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 
 // reducedMotion="user": при «уменьшить движение» в системе блоки профиля появляются без сдвига и масштаба
 // (раньше каждая карточка выезжала снизу независимо от настройки)
-export function ProfilePage() {
+export function ProfilePage({ android }: { android: ReactNode }) {
   return (
     <MotionConfig reducedMotion="user">
-      <ProfileScreen />
+      <ProfileScreen android={android} />
     </MotionConfig>
   );
 }
 
-function ProfileScreen() {
+function ProfileScreen({ android }: { android: ReactNode }) {
   const router = useRouter();
-  const { data: session, status } = useSession();
+  const { data: session, status, sessionError, retrySession } = useSession();
   const qc = useQueryClient();
   const [premiumOpen, setPremiumOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [bugOpen, setBugOpen] = useState(false);
-  const [signOutOpen, setSignOutOpen] = useState(false);
+  const [signOut, setSignOut] = useState<{ user: string; pending: number } | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
@@ -62,7 +66,7 @@ function ProfileScreen() {
   const isAdmin = session?.user?.isAdmin === true;
   const { data: adminStats } = useAdminStats(status === "authenticated" && isAdmin);
 
-  const { data: profile, isLoading, isError, refetch } = useQuery<UserProfile>({
+  const { data: profile, isLoading, isError, isPaused, refetch } = useQuery<UserProfile>({
     queryKey: ["user-profile", userId],
     queryFn: async () => {
       const r = await fetch("/api/user");
@@ -99,6 +103,7 @@ function ProfileScreen() {
       }
       toast.success("Фото обновлено 📸");
       qc.invalidateQueries({ queryKey: ["user-profile"] });
+      qc.invalidateQueries({ queryKey: ["auth-session"] });
       qc.invalidateQueries({ queryKey: ["trip"] });
     } catch (e) {
       toast.error("Не удалось загрузить фото", {
@@ -125,6 +130,7 @@ function ProfileScreen() {
       if (!r.ok) throw new Error("remove failed");
       toast.success("Фото убрано — снова эмодзи");
       qc.invalidateQueries({ queryKey: ["user-profile"] });
+      qc.invalidateQueries({ queryKey: ["auth-session"] });
       qc.invalidateQueries({ queryKey: ["trip"] });
     } catch {
       toast.error("Не удалось убрать фото");
@@ -132,14 +138,22 @@ function ProfileScreen() {
   };
 
   const handleSignOut = async () => {
-    if (signingOut) return;
+    if (signingOut || signOut?.user !== userId) return;
+    // В другом окне за это время могла появиться новая трата.
+    const pending = pendingExpenseCount(userId);
+    if (pending > signOut.pending) {
+      setSignOut({ user: userId, pending });
+      return;
+    }
     setSigningOut(true);
     try {
+      // Сервер узнаёт владельца по cookie до её удаления. Ошибка PushManager не блокирует выход.
+      const pushFailed = !(await detachPushForSignOut());
       const r = await fetch("/api/auth/custom-signout", { method: "POST" });
       if (!r.ok) throw new Error("signout failed");
       clearOfflineData();
       // Уходим со страницы целиком: signingOut не сбрасываем, чтобы кнопка не «ожила» до перехода
-      window.location.assign("/login");
+      window.location.replace(new URL(pushFailed ? "/login?push=check" : "/login", window.location.origin));
     } catch {
       // Раньше при ошибке всё равно уводило на /login, хотя сессия оставалась — и вход тут же возвращал назад
       toast.error("Не удалось выйти", { description: "Проверьте соединение и попробуйте ещё раз" });
@@ -156,11 +170,12 @@ function ProfileScreen() {
 
   // Сессия ещё грузится (или идёт редирект на /login) — та же оболочка со скелетоном, без отдельного
   // полноэкранного спиннера: иначе на входе были два «мигания» подряд (спиннер → шапка → контент)
+  if (sessionError) return <SessionError onRetry={retrySession} />;
   const waiting = status === "loading" || status === "unauthenticated" || !userId;
 
   return (
     <div className="min-h-screen bg-background">
-      <header className="sticky top-0 z-40 glass-strong border-b border-border/80 pt-[env(safe-area-inset-top)]">
+      <header className="sticky top-0 z-40 bg-card border-b border-border/80 pt-[env(safe-area-inset-top)]">
         <div className="mx-auto max-w-2xl px-4 h-14 flex items-center justify-between">
           <button
             type="button"
@@ -176,10 +191,10 @@ function ProfileScreen() {
       </header>
 
       <main className="mx-auto max-w-2xl px-4 py-4 pb-24 space-y-4">
-        {isError && !waiting ? (
+        {(isError || (isPaused && !profile)) && !waiting ? (
           <div role="alert" className="py-16 text-center space-y-3">
             <div className="text-4xl">🤔</div>
-            <p className="text-sm font-medium">Не удалось загрузить профиль</p>
+            <p className="text-sm font-medium">{isPaused ? "Для загрузки профиля нужен интернет" : "Не удалось загрузить профиль"}</p>
             <button
               type="button"
               onClick={() => refetch()}
@@ -201,6 +216,11 @@ function ProfileScreen() {
             )}
 
             <ProfileStats profile={profile} />
+
+            <section aria-label="Приложение TripTrek" className="overflow-hidden rounded-2xl border border-border bg-card divide-y divide-border">
+              {android}
+              <InstallAppRow />
+            </section>
 
             <AchievementsGrid
               profile={profile}
@@ -228,17 +248,14 @@ function ProfileScreen() {
             {/* «Поддержать TripTrek»: появляется, только если админ задал реквизиты */}
             <SupportCard onReportBug={() => setBugOpen(true)} userEmail={profile.email} />
 
-            <motion.button
+            <button
               type="button"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.25 }}
-              onClick={() => setSignOutOpen(true)}
+              onClick={() => setSignOut({ user: userId, pending: pendingExpenseCount(userId) })}
               className="w-full min-h-12 rounded-2xl bg-destructive/10 text-destructive border border-destructive/20 font-medium flex items-center justify-center gap-2 hover:bg-destructive/20 transition-colors active:scale-[0.98]"
             >
               <LogOut className="size-4" />
               Выйти из аккаунта
-            </motion.button>
+            </button>
 
             <p className="text-center font-mono text-[10px] uppercase tracking-widest text-muted-foreground/80 pt-1">
               TripTrek · travel passport
@@ -264,12 +281,19 @@ function ProfileScreen() {
 
       {/* Подтверждение выхода */}
       {/* Пока идёт выход, окно не закрывается: иначе «ничего не происходит» до перехода, и кнопку жмут повторно */}
-      <AlertDialog open={signOutOpen} onOpenChange={(v) => !signingOut && setSignOutOpen(v)}>
+      <AlertDialog open={signOut?.user === userId} onOpenChange={(v) => { if (!v && !signingOut) setSignOut(null); }}>
         <AlertDialogContent className="max-w-sm rounded-3xl">
           <AlertDialogHeader>
             <AlertDialogTitle>Выйти из аккаунта?</AlertDialogTitle>
             <AlertDialogDescription>
-              {profile?.email ? `Профиль ${profile.email} останется на сервере — просто снова войди при необходимости.` : "Войдёшь снова тем же email и паролем."}
+              {profile?.email ? `Вы сможете снова войти с адресом ${profile.email}. ` : "Вы сможете войти снова. "}
+              Уведомления отключатся только на этом устройстве.
+              {signOut?.user === userId && signOut.pending > 0 && (
+                <span role="alert" className="mt-3 block font-medium text-destructive">
+                  Трат без подтверждения сервера во всех поездках — {signOut.pending}.
+                  При выходе очередь удалится с устройства. Выберите «Остаться» и проверьте очередь в «Справке» каждой поездки.
+                </span>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="gap-2">
@@ -283,7 +307,7 @@ function ProfileScreen() {
               className="rounded-xl bg-destructive text-white hover:bg-destructive/90"
             >
               {signingOut ? <Loader2 className="size-4 animate-spin" /> : <LogOut className="size-4" />}
-              {signingOut ? "Выходим…" : "Выйти"}
+              {signingOut ? "Выходим…" : signOut?.pending ? "Выйти и удалить очередь" : "Выйти"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

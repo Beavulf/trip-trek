@@ -33,15 +33,15 @@ function GroupCard({ g }: { g: SplitGroupSummaryDTO }) {
           </span>
         </span>
       </span>
-      <span className="shrink-0 text-right">
-        <span className={cn("block text-sm font-bold tabular-nums", balanceTone(b))}>{b === 0 ? "ровно" : formatCents(b, g.currency, { sign: true })}</span>
-        <span className="block text-[11px] text-muted-foreground">{b > 0 ? "тебе должны" : b < 0 ? "ты должен(на)" : "всё в расчёте"}</span>
+      <span className="max-w-[45%] text-right">
+        <span className={cn("block text-sm font-bold tabular-nums [overflow-wrap:anywhere]", balanceTone(b))}>{formatCents(b, g.currency, { sign: true })}</span>
+        <span className="block text-[11px] text-muted-foreground">твой баланс</span>
       </span>
     </Link>
   );
 }
 
-/** Сводка по всем группам: «тебе должны / ты должен» отдельно по каждой валюте. */
+/** Хаб получает только итог каждой группы. По нему нельзя судить о долгах между конкретными людьми. */
 function Totals({ groups }: { groups: SplitGroupSummaryDTO[] }) {
   const rows = useMemo(() => {
     const map = new Map<string, { owed: number; owe: number }>();
@@ -56,39 +56,43 @@ function Totals({ groups }: { groups: SplitGroupSummaryDTO[] }) {
   const allEven = rows.every(([, r]) => r.owed === 0 && r.owe === 0);
 
   return (
-    <section className="rounded-3xl p-5 bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-xl shadow-emerald-500/15" aria-label="Мои расчёты">
-      <div className="flex items-center gap-2 text-white/80 text-xs font-medium">
-        <Scale className="size-4" aria-hidden /> Мои расчёты
+    <section className="rounded-3xl p-5 bg-gradient-to-br from-emerald-700 to-teal-800 text-white shadow-xl shadow-emerald-500/15" aria-label="Баланс по группам">
+      <div className="flex items-center gap-2 text-sm font-medium">
+        <Scale className="size-4" aria-hidden /> Баланс по группам
       </div>
       {allEven ? (
-        <p className="mt-2 text-2xl font-bold">Всё в расчёте 🎉</p>
+        <p className="mt-2 text-2xl font-bold tabular-nums">{rows.map(([currency]) => formatCents(0, currency)).join(" · ")}</p>
       ) : (
         <div className="mt-2 space-y-2.5">
           {rows.map(([currency, r]) => (
             <div key={currency} className="flex flex-wrap gap-x-6 gap-y-1">
               {r.owed > 0 && (
                 <div>
-                  <div className="text-[11px] text-white/75">Тебе должны</div>
-                  <div className="text-2xl font-bold tabular-nums">{formatCents(r.owed, currency)}</div>
+                  <div className="text-xs text-white/90">В плюсе</div>
+                  <div className="text-2xl font-bold tabular-nums">{formatCents(r.owed, currency, { sign: true })}</div>
                 </div>
               )}
               {r.owe > 0 && (
                 <div>
-                  <div className="text-[11px] text-white/75">Ты должен(на)</div>
-                  <div className="text-2xl font-bold tabular-nums">{formatCents(r.owe, currency)}</div>
+                  <div className="text-xs text-white/90">В минусе</div>
+                  <div className="text-2xl font-bold tabular-nums">{formatCents(-r.owe, currency)}</div>
                 </div>
               )}
             </div>
           ))}
         </div>
       )}
+      <p className="mt-3 text-xs leading-relaxed text-white/90">
+        {allEven && "Даже при нулевом балансе могут остаться долги разным людям. "}
+        Кто кому должен, видно на вкладке «Баланс» в группе.
+      </p>
     </section>
   );
 }
 
 export function SplitHub() {
   const { data: session } = useAuth();
-  const { data: groups, isLoading, isError, refetch } = useSplitGroups();
+  const { data: groups, isLoading, isError, isPaused, refetch } = useSplitGroups();
   const [createOpen, setCreateOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const ids = useMemo(() => (groups ?? []).map((g) => g.id), [groups]);
@@ -103,7 +107,7 @@ export function SplitHub() {
             <div key={i} className="h-[76px] rounded-2xl bg-muted animate-pulse" />
           ))}
         </div>
-      ) : isError ? (
+      ) : isError || (!groups && isPaused) ? (
         <EmptyState emoji="🤔" title="Не удалось загрузить группы">
           <SecondaryButton onClick={() => refetch()}>Обновить</SecondaryButton>
         </EmptyState>

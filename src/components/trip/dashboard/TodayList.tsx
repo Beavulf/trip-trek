@@ -1,174 +1,113 @@
 "use client";
 
-import { motion } from "framer-motion";
-import { CheckCircle2, Circle, ListChecks, MapPin, Navigation } from "lucide-react";
+import { CheckCircle2, ChevronRight, Circle, Navigation } from "lucide-react";
 import { useUpdatePlace } from "@/hooks/use-trip";
-import { CATEGORY_META, type Day, type Place, type TripSummary } from "@/lib/types";
+import { type Day, type Place } from "@/lib/types";
 import { toast } from "sonner";
-import { cn, fmtMoney, haptic } from "@/lib/utils";
-import { useTripStore } from "@/lib/trip-store";
-import { timeLabel } from "@/lib/time-of-day";
-import { googleDirectionsUrl } from "@/lib/place-links";
+import { cn, haptic } from "@/lib/utils";
+import { daySections, timeLabel } from "@/lib/time-of-day";
+import { directionsUrl } from "@/lib/place-links";
+import { moneyWhole } from "@/lib/budget/format";
 
 interface TodayListProps {
-  trip: TripSummary;
-  currentDay: Day | undefined;
-  isBefore: boolean;
-  isAfter: boolean;
+  currentDay: Day;
+  nextPlaceId?: string;
   sym: string;
+  canEdit: boolean;
+  onOpen: () => void;
 }
 
-/**
- * План на сегодняшний день — с действиями: тап по кружку отмечает «посещено»,
- * стрелка ведёт в навигатор, тап по строке открывает этот день в Маршруте.
- */
-export function TodayList({ trip, currentDay, isBefore, isAfter, sym }: TodayListProps) {
-  const { setSelectedDay, setActiveTab } = useTripStore();
-
-  if (!currentDay || isAfter) return null;
-
-  const places = currentDay.places;
-  const visitedCount = places.filter((p) => p.status === "visited").length;
-  const allDone = places.length > 0 && visitedCount === places.length;
-  const accent = currentDay.accentColor ?? "#f97316";
-
-  const goToday = () => {
-    setSelectedDay(currentDay.dayNumber);
-    setActiveTab("itinerary");
-  };
+export function TodayList({ currentDay, nextPlaceId, sym, canEdit, onOpen }: TodayListProps) {
+  const places = daySections(currentDay.places).flatMap((s) => s.places);
+  const visited = places.filter((p) => p.status === "visited");
+  // Не дублируем ближайший адрес во второй карточке. Посещённые места остаются доступны для исправления.
+  const ordered = [...places.filter((p) => p.status !== "visited"), ...visited];
 
   return (
-    <div className="rounded-2xl bg-card border border-border p-4">
-      <div className="flex items-center justify-between mb-3">
-        <h2 className="font-semibold flex items-center gap-2">
-          <ListChecks className="size-4" />
-          {isBefore ? `План на день ${currentDay.dayNumber}` : "Сегодня в плане"}
-        </h2>
-        {places.length > 0 && (
-          <span
-            className={cn(
-              "text-[11px] font-semibold px-2 py-0.5 rounded-full min-h-6 grid place-items-center",
-              allDone ? "bg-green-500/15 text-green-600" : "bg-muted text-muted-foreground"
-            )}
-          >
-            {visitedCount} из {places.length}
-          </span>
-        )}
+    <section className="rounded-2xl border bg-card px-3 pb-2 sm:px-4">
+      <div className="flex items-center justify-between gap-2 px-1 py-2">
+        <h2 className="text-base font-semibold">Сегодня в плане</h2>
+        <button type="button" onClick={onOpen} aria-label="Открыть сегодняшний день в маршруте"
+          className="inline-flex min-h-11 shrink-0 items-center gap-1 text-sm font-medium text-muted-foreground hover:text-primary">
+          {visited.length} из {places.length} <ChevronRight className="size-4" aria-hidden />
+        </button>
       </div>
-
-      {allDone ? (
-        <div className="rounded-xl bg-green-500/10 border border-green-500/25 p-4 text-center space-y-2">
-          <div className="text-3xl">🎉</div>
-          <p className="text-sm font-semibold text-green-600">Все места дня посещены</p>
-          <p className="text-xs text-muted-foreground">{currentDay.city} — день закрыт</p>
-          <button
-            type="button"
-            onClick={goToday}
-            className="inline-flex items-center gap-1.5 min-h-11 px-4 rounded-xl bg-primary text-primary-foreground text-xs font-medium active:scale-95 transition-transform"
-          >
-            Открыть в маршруте
-          </button>
-        </div>
-      ) : places.length === 0 ? (
-        <div className="text-center py-4 space-y-2">
-          <p className="text-xs text-muted-foreground">На этот день пока нет мест</p>
-          <button
-            type="button"
-            onClick={goToday}
-            className="inline-flex items-center gap-1.5 text-xs px-3 min-h-11 rounded-lg bg-primary text-primary-foreground font-medium"
-          >
-            <MapPin className="size-3.5" /> Добавить места
-          </button>
-        </div>
-      ) : (
-        <div className="space-y-1 -mx-1">
-          {places.map((p) => (
-            <TodayRow key={p.id} place={p} accent={accent} sym={sym} onOpen={goToday} />
-          ))}
-        </div>
-      )}
-    </div>
+      <ul className="divide-y divide-border/70">
+        {ordered.map((p) => (
+          <TodayRow key={p.id} place={p} next={p.id === nextPlaceId} sym={sym} canEdit={canEdit} onOpen={onOpen} />
+        ))}
+      </ul>
+    </section>
   );
 }
 
-function TodayRow({
-  place,
-  accent,
-  sym,
-  onOpen,
-}: {
+interface RowProps extends Pick<TodayListProps, "sym" | "canEdit" | "onOpen"> {
   place: Place;
-  accent: string;
-  sym: string;
-  onOpen: () => void;
-}) {
+  next: boolean;
+}
+
+function TodayRow({ place, next, sym, canEdit, onOpen }: RowProps) {
   const update = useUpdatePlace();
   const visited = place.status === "visited";
-  const meta = CATEGORY_META[place.category];
+  const detail = [
+    next ? "Следующее место" : "",
+    timeLabel(place.timeOfDay),
+    place.budget ? moneyWhole(sym, place.budget) : "",
+  ].filter(Boolean).join(" · ");
 
-  const toggle = async (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const toggle = async () => {
     try {
       await update.mutateAsync({ id: place.id, status: visited ? "planned" : "visited" });
       haptic();
-      toast(visited ? "Отмечено как запланировано" : "Посещено! 🎉", {
-        description: place.name,
-      });
+      toast(visited ? "Возвращено в план" : "Отмечено как посещённое", { description: place.name });
     } catch {
-      toast.error("Не удалось обновить статус");
+      toast.error("Не удалось обновить статус", { description: "Проверьте подключение и повторите попытку." });
     }
   };
 
+  const Status = visited ? CheckCircle2 : Circle;
   return (
-    <motion.div
-      layout
-      onClick={onOpen}
-      whileTap={{ scale: 0.99 }}
-      className={cn(
-        "flex items-center gap-2.5 p-2 rounded-xl cursor-pointer transition-colors group relative overflow-hidden",
-        visited ? "opacity-70" : "hover:bg-accent"
+    <li className={cn("flex items-center gap-1 sm:gap-2", next && "rounded-xl border-none bg-primary/[0.065] py-1")}>
+      {canEdit ? (
+        <button
+          type="button"
+          onClick={toggle}
+          disabled={update.isPending}
+          className="grid size-11 shrink-0 place-items-center rounded-xl transition-colors hover:bg-primary/10 disabled:opacity-60"
+          aria-label={(visited ? "Вернуть в план — " : "Отметить посещённым — ") + place.name}
+        >
+          <Status className={cn("size-[22px]", visited ? "text-emerald-600 dark:text-emerald-400" : next ? "text-primary" : "text-muted-foreground")} />
+        </button>
+      ) : (
+        <span className="grid w-9 shrink-0 place-items-center">
+          <Status className={cn("size-4", visited ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")} aria-hidden />
+          <span className="sr-only">{visited ? "Посещено" : "В плане"}</span>
+        </span>
       )}
-    >
-      {/* Цветная полоска города слева */}
-      <div
-        className="absolute left-0 top-0 bottom-0 w-1"
-        style={{ background: visited ? "#22c55e" : accent }}
-      />
       <button
         type="button"
-        onClick={toggle}
-        className="shrink-0 ml-1.5 size-11 grid place-items-center rounded-xl"
-        aria-label={visited ? "Отметить как запланированное" : "Отметить посещённым"}
+        onClick={onOpen}
+        className="min-h-12 min-w-0 flex-1 rounded-lg py-3 text-left [overflow-wrap:anywhere] hover:text-primary"
       >
-        {visited ? (
-          <CheckCircle2 className="size-6 text-green-500" />
-        ) : (
-          <Circle className="size-6 text-muted-foreground group-hover:text-primary transition-colors" />
-        )}
-      </button>
-      <span className="text-lg shrink-0">{meta?.emoji}</span>
-      <div className="min-w-0 flex-1">
-        <div className={cn("text-sm font-medium truncate leading-tight", visited && "line-through")}>
+        {detail && <span className={cn("mb-0.5 block text-xs", next ? "font-semibold text-primary" : "text-muted-foreground")}>{detail}</span>}
+        <span className={cn("block text-sm font-medium leading-snug", next && "text-base font-semibold", visited && "text-muted-foreground line-through")}>
           {place.name}
-        </div>
-        <div className="text-[11px] text-muted-foreground flex items-center gap-2">
-          {place.timeOfDay && <span>{timeLabel(place.timeOfDay, { emoji: true })}</span>}
-          {place.budget ? <span>· {sym}{fmtMoney(place.budget)}</span> : null}
-        </div>
-      </div>
+        </span>
+        {next && place.address && <span className="mt-1 block text-xs text-muted-foreground">{place.address}</span>}
+      </button>
       {place.lat !== 0 && place.lng !== 0 && (
         <a
-          href={googleDirectionsUrl(place.lat, place.lng)}
+          href={directionsUrl(place)}
           target="_blank"
           rel="noopener noreferrer"
-          onClick={(e) => e.stopPropagation()}
-          className="shrink-0 size-11 grid place-items-center rounded-xl text-muted-foreground hover:text-primary hover:bg-accent transition-colors"
+          className={cn("mr-1 grid size-11 shrink-0 place-items-center rounded-xl transition-colors",
+            next ? "bg-primary text-primary-foreground hover:bg-primary/90" : "text-muted-foreground hover:bg-accent hover:text-primary")}
           title="Как добраться"
-          aria-label={`Как добраться: ${place.name}`}
+          aria-label={"Как добраться — " + place.name}
         >
-          <Navigation className="size-4" />
+          <Navigation className="size-[18px]" aria-hidden />
         </a>
       )}
-    </motion.div>
+    </li>
   );
 }

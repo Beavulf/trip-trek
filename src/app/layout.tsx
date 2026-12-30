@@ -67,6 +67,23 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased bg-background text-foreground`}
       >
+        {/* Одноразовое предложение установки может прийти до загрузки React и открытия профиля. */}
+        <script dangerouslySetInnerHTML={{ __html: `(() => {
+          const appMode = matchMedia("(display-mode: standalone)");
+          const applyMode = () => document.documentElement.toggleAttribute("data-trip-app",
+            appMode.matches || navigator.standalone === true || /TripTrekNative\\//.test(navigator.userAgent));
+          applyMode();
+          appMode.addEventListener?.("change", applyMode);
+          if (window.__tripInstallListener) return;
+          window.__tripInstallListener = true;
+          addEventListener("beforeinstallprompt", event => {
+            if (location.pathname !== "/" && location.pathname !== "/profile") return;
+            event.preventDefault();
+            window.__tripInstallPrompt = event;
+            dispatchEvent(new Event("triptrek:install-ready"));
+          });
+          addEventListener("appinstalled", () => { delete window.__tripInstallPrompt; });
+        })();` }} />
         <Providers>{children}</Providers>
         <Toaster
           position="top-center"

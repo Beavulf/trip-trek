@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { motion } from "framer-motion";
 import { useTrip } from "@/hooks/use-trip";
 import { currencySymbol } from "@/lib/currencies";
 import { plural } from "@/lib/utils";
 import { MobileBottomSheet } from "../mobile-bottom-sheet";
 import { AnimatedNumber } from "../budget/AnimatedNumber";
-import { ShareCard } from "../share-card";
+import { deferredSheet } from "../deferred-sheet";
+
+const ShareCard = deferredSheet("share", () => import("../share-card").then(m => m.ShareCard));
 
 // «Итоги поездки»: анимированные цифры момента + готовая открытка summary
 // (в share-card-art это «ночная сводка закрывшейся поездки» — арт писать не нужно).
@@ -15,12 +17,10 @@ import { ShareCard } from "../share-card";
 export function RecapSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
   const { data: trip } = useTrip();
   const [cardOpen, setCardOpen] = useState(false);
-  // Лист монтируется постоянно (TripFinale держит его смонтированным): если шит
-  // закрыли «назад»/свайпом, пока открыта открытка, — закрыть и открытку,
-  // иначе она осиротеет поверх приложения
-  useEffect(() => {
-    if (!open) setCardOpen(false);
-  }, [open]);
+  const changeOpen = (next: boolean) => {
+    if (!next) setCardOpen(false);
+    onOpenChange(next);
+  };
   if (!trip) return null;
   const sym = currencySymbol(trip.settings.currency);
 
@@ -36,7 +36,7 @@ export function RecapSheet({ open, onOpenChange }: { open: boolean; onOpenChange
 
   return (
     <>
-      <MobileBottomSheet open={open} onOpenChange={onOpenChange} title="Итоги поездки">
+      <MobileBottomSheet open={open} onOpenChange={changeOpen} title="Итоги поездки">
         <div className="space-y-3 pb-4">
           <p className="truncate text-center text-sm text-muted-foreground">Поездка «{trip.settings.title}»</p>
           <div className="grid grid-cols-2 gap-2">
@@ -71,7 +71,7 @@ export function RecapSheet({ open, onOpenChange }: { open: boolean; onOpenChange
         </div>
       </MobileBottomSheet>
       {/* Открытка поверх шита итогов: закрыли открытку — остались в «Итогах» */}
-      {cardOpen && <ShareCard open initialVariant="summary" onOpenChange={setCardOpen} />}
+      {open && cardOpen && <ShareCard open initialVariant="summary" onOpenChange={setCardOpen} />}
     </>
   );
 }

@@ -1,5 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { runBulk } from "./photo-bulk";
+import { photoSelection, runBulk } from "./photo-bulk";
+
+describe("массовые действия после фильтра и смены роли", () => {
+  const selected = new Set(["mine", "friend", "filtered-out"]);
+  const visible = [
+    { id: "mine", userId: "me", isFavorite: true, hiddenFromPublic: true },
+    { id: "friend", userId: "other", isFavorite: false, hiddenFromPublic: false },
+  ];
+
+  it("выбранные вне фильтра не удаляются, участник меняет видимость только своих фото", () => {
+    expect(photoSelection(visible, selected, "member", "me")).toEqual({
+      ids: ["mine", "friend"], editableIds: ["mine"], allFavorite: false, allHidden: true,
+    });
+    expect(photoSelection(visible, selected, "owner", "me").editableIds).toEqual(["mine", "friend"]);
+  });
+  it.each(["viewer", null])("роль %s не может изменять фото", (role) => {
+    expect(photoSelection(visible, selected, role, "me")).toMatchObject({ ids: [], editableIds: [] });
+  });
+});
 
 describe("runBulk", () => {
   it("делит на успешные и упавшие", async () => {

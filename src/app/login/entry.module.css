@@ -1,0 +1,231 @@
+.poster {
+  --land: #113d3d;
+  --wood: #195450;
+  --shore: #29736f;
+  --mid: #638e83;
+  --far: #d69978;
+  --rock: #785860;
+  --ridge: #b36e54;
+  --snow: #fff3d4;
+  --sail: #fff7da;
+  --glint: #fee1ad;
+  --lake: #f0bf8a;
+  --zenith: #f9f1df;
+  --sky: #ffdab1;
+  --glow: #ffb478;
+  --sun: #f56736;
+  --cloud: #fff2d6;
+  --line: #97462b;
+
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  color: #fff9eb;
+  background: var(--land);
+}
+
+:global(.dark) .poster {
+  --land: #0b202c;
+  --wood: #153446;
+  --shore: #22506a;
+  --mid: #526785;
+  --far: #b7898e;
+  --rock: #454565;
+  --ridge: #8b5c71;
+  --snow: #ffd2b5;
+  --sail: #ffdeb4;
+  --glint: #ffcca3;
+  --lake: #d69189;
+  --zenith: #101f36;
+  --sky: #674966;
+  --glow: #ffa982;
+  --sun: #ffdfad;
+  --cloud: #e5a89a;
+  --line: #ffd3ad;
+}
+
+.art {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+  user-select: none;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 1.6rem;
+  font-weight: 750;
+  letter-spacing: -0.045em;
+  line-height: 1;
+}
+
+.copy,
+.stars {
+  display: none;
+}
+
+:global(.dark) .stars {
+  display: block;
+}
+
+.course {
+  color: var(--line);
+}
+
+.form input::placeholder {
+  color: var(--muted-foreground);
+  opacity: 1;
+}
+
+.form input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.form input[autocomplete$="-password"] + button {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  right: 1px;
+}
+
+.form input[autocomplete$="-password"] {
+  padding-right: 3rem;
+}
+
+@media (max-width: 767.98px) {
+  .poster {
+    display: flex;
+    align-items: center;
+    min-height: calc(clamp(5.5rem, 15svh, 9rem) + var(--safe-top));
+    padding: calc(0.75rem + var(--safe-top)) 1.25rem 0.75rem;
+  }
+
+  .art {
+    width: min(94%, clamp(340px, 46svh, 480px));
+    height: auto;
+    left: 68%;
+    top: 50%;
+    transform: translate(-50%, -43%);
+    z-index: -2;
+  }
+
+  .poster::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: linear-gradient(90deg, var(--land) 4%, color-mix(in srgb, var(--land) 95%, transparent) max(30%, 8rem), transparent max(70%, 13.5rem));
+  }
+
+  .course {
+    display: none;
+  }
+}
+
+@media (min-width: 768px) {
+  .poster {
+    --pad: clamp(2rem, 4.65vw, 5rem);
+    position: sticky;
+    top: 0;
+    align-self: start;
+    height: 100svh;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    background: var(--zenith);
+  }
+
+  .scene {
+    position: relative;
+    min-height: 0;
+  }
+
+  .art {
+    left: 50%;
+    bottom: -1px;
+    width: 100%;
+    height: 100%;
+    transform: translateX(-50%);
+  }
+
+  .brand {
+    position: absolute;
+    top: calc(clamp(1.5rem, 6svh, 4rem) + var(--safe-top));
+    left: var(--pad);
+    color: var(--land);
+    font-size: 1.875rem;
+  }
+
+  :global(.dark) .brand {
+    color: #fff9eb;
+  }
+
+  .copy {
+    display: block;
+    padding: 0 var(--pad) clamp(2rem, 7svh, 5rem);
+    background-color: var(--land);
+    z-index: 1;
+  }
+
+  .caption {
+    font-size: clamp(1.875rem, 4vw, 4.25rem);
+    font-weight: 750;
+    letter-spacing: -0.045em;
+    line-height: 1.04;
+    text-wrap: balance;
+  }
+
+  .description {
+    font-size: clamp(1rem, 1.25vw, 1.25rem);
+    line-height: 1.5;
+    max-width: 25em;
+    margin-top: 1rem;
+    color: #ecf1e7;
+    text-wrap: pretty;
+  }
+}
+
+/* На вертикальном планшете оставляем пик и солнце в кадре. */
+@media (min-width: 768px) and (max-aspect-ratio: 6/5) {
+  .art {
+    width: 140%;
+  }
+}
+
+@media (min-width: 768px) and (max-height: 620px) {
+  .description {
+    display: none;
+  }
+
+  .caption {
+    font-size: clamp(1.875rem, 3.2vw, 3rem);
+  }
+}
+
+@media (min-width: 768px) and (max-height: 440px) {
+  .copy {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .course {
+    animation: draw 950ms cubic-bezier(0.25, 0.6, 0.3, 1) both;
+  }
+  .plane {
+    animation: fly 600ms 350ms ease-out both;
+  }
+}
+
+@keyframes draw {
+  from { clip-path: inset(0 100% 0 -25%); }
+  to { clip-path: inset(0 0 0 -25%); }
+}
+
+@keyframes fly {
+  from { transform: translate(-20px, 3px); }
+  to { transform: translate(0); }
+}

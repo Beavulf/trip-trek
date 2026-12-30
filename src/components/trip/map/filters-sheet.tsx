@@ -3,6 +3,7 @@
 import { Camera, Circle, Coffee, Filter, MapPin, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MobileBottomSheet } from "../mobile-bottom-sheet";
+import { useDialogA11y } from "@/hooks/use-dialog-a11y";
 import { activeFilterCount, DEFAULT_MAP_FILTERS, type MapFilters } from "@/lib/map-filters";
 
 export type { MapFilters };
@@ -31,13 +32,16 @@ export function FiltersSheet({
   visitedCount,
   note,
 }: FiltersSheetProps) {
-  if (!open) return null;
+  const panel = useDialogA11y(open, () => onOpenChange(false));
 
   const activeCount = activeFilterCount(filters);
 
   return (
     <MobileBottomSheet
       open={open}
+      panelRef={panel}
+      role="dialog"
+      ariaLabel="Фильтры карты"
       onOpenChange={onOpenChange}
       titleIcon={<Filter className="size-5 text-primary" />}
       title={

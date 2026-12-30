@@ -1,4 +1,4 @@
-import { bpToInput, centsToInput, parseAmountToCents } from "./money";
+import { bpToInput, centsToInput, formatCents, parseAmountToCents } from "./money";
 import { computeShares, evenPercents, PERCENT_TOTAL, type ComputedShare, type SplitItem, type SplitMode } from "./split";
 import type { SplitExpenseDTO } from "./types";
 
@@ -85,6 +85,18 @@ export function evaluateSplit(
   const r = computeShares(mode, amountCents, items);
   if (!r.ok) return { items, shares: null, error: r.error, remainingCents, percentBp };
   return { items, shares: r.shares, error: null, remainingCents, percentBp };
+}
+
+/** Единственный получатель может отличаться от плательщика: тогда он должен всю сумму. */
+export function equalSplitSummary(shares: ComputedShare[], paidById: string, currency: string) {
+  if (shares.length === 0) return "";
+  if (shares.length === 1) {
+    return shares[0].memberId === paidById ? "Личная трата, без долгов" : "Всю сумму нужно вернуть плательщику";
+  }
+  const amounts = shares.map((s) => s.cents);
+  const low = formatCents(Math.min(...amounts), currency);
+  const high = formatCents(Math.max(...amounts), currency);
+  return `${shares.length} чел. · ${low === high ? `по ${low}` : `от ${low} до ${high}`}`;
 }
 
 /** Стартовое состояние: по умолчанию делим поровну на всех. */

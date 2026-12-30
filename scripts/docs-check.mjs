@@ -54,7 +54,8 @@ function pathExists(p) {
 }
 
 function checkPaths(doc) {
-  const text = read(doc);
+  // У внешней документации тоже бывают /docs/ и /src/ в URL. Проверяем локальные пути.
+  const text = read(doc).replace(/https?:\/\/[^\s<>"'`\)]+/g, "");
   const seen = new Set();
   for (const m of text.matchAll(PATH_RE)) {
     let p = m[1].replace(/[.,\]]+$/, "");

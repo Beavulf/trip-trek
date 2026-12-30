@@ -10,6 +10,8 @@ import { useTripStore } from "@/lib/trip-store";
 import { tripRangeKeys } from "@/lib/trip-days";
 import { cn } from "@/lib/utils";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { OfflineExpenses } from "./OfflineExpenses";
+import { TravelPackCard } from "./TravelPackCard";
 import { ChecklistSection } from "./ChecklistSection";
 import { ReferenceSection } from "./ReferenceSection";
 
@@ -46,29 +48,33 @@ export function InfoPanel() {
     );
   }
 
-  // Без сети поездка не загрузится, но копия чек-листа и справки есть: ошибка только если показать нечего
+  const myId = session?.user?.id;
+  const role = trip?.participants.find(p => p.id === myId)?.role;
+  const canEdit = !tripError && (role === "owner" || role === "member");
+  const packCard = myId && <>
+    <OfflineExpenses user={myId} trip={tripId} online={online} currency={trip?.settings.currency} editable={trip ? canEdit : undefined} />
+    <TravelPackCard key={`${myId}:${tripId}`} tripId={tripId} userId={myId} canEdit={canEdit} online={online} today={today} />
+  </>;
+  // При сбое сервера сохранённый план остаётся доступен, даже если справка пуста.
   const nothingToShow = !trip && !checklist?.length && !reference?.length;
   if (tripError && nothingToShow) {
     return (
-      <div className="py-16 text-center text-muted-foreground space-y-2">
-        <div className="text-3xl" aria-hidden="true">🤔</div>
-        <p className="text-sm font-medium">{online ? "Не удалось загрузить поездку" : "Нет сети, а копии на этом устройстве ещё нет"}</p>
-        <button
-          type="button"
-          onClick={() => refetchTrip()}
-          className="mt-2 min-h-11 rounded-lg bg-primary px-3 text-xs text-primary-foreground"
-        >
-          Обновить
-        </button>
+      <div className="mx-auto max-w-3xl space-y-3">
+        {packCard}
+        <div className="py-4 text-center text-muted-foreground space-y-2">
+          <p className="text-sm font-medium">{online ? "Не удалось загрузить поездку" : "Подключитесь к сети, чтобы открыть справку и чек-лист"}</p>
+          {online && (
+            <button type="button" onClick={() => refetchTrip()} className="min-h-11 rounded-lg bg-primary px-3 text-sm text-primary-foreground">
+              Обновить
+            </button>
+          )}
+        </div>
       </div>
     );
   }
 
   const range = trip ? tripRangeKeys(trip.settings) : null;
   const view = infoView ?? defaultInfoView(range?.startKey ?? null, today);
-  const myId = session?.user?.id;
-  // Зритель читает, но не правит (API режет мутации), а без сети правки всё равно не уйдут на сервер
-  const canEdit = !!trip && trip.participants.find((p) => p.id === myId)?.role !== "viewer";
   const progress = checklistProgress(checklist ?? []);
 
   const views: { key: InfoView; label: string; count: string | null }[] = [
@@ -77,7 +83,8 @@ export function InfoPanel() {
   ];
 
   return (
-    <Tabs value={view} onValueChange={(v) => setInfoView(v as InfoView)} className="gap-4 pb-20 animate-fade-up">
+    <Tabs value={view} onValueChange={(v) => setInfoView(v as InfoView)} className="mx-auto w-full max-w-3xl gap-4 pb-20 animate-fade-up">
+      {packCard}
       <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-2xl p-1 lg:mx-auto lg:max-w-md">
         {views.map((v) => (
           <TabsTrigger
@@ -97,7 +104,7 @@ export function InfoPanel() {
       {!online && (
         <p className="flex items-center gap-2 rounded-xl bg-muted px-3 py-2 text-xs text-muted-foreground">
           <WifiOff className="size-3.5 shrink-0" aria-hidden="true" />
-          Нет сети. Показываем копию с этого устройства, правки недоступны
+          Нет сети. Сохранённые данные справки и чек-листа доступны только для чтения.
         </p>
       )}
 

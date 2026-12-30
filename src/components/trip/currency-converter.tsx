@@ -2,7 +2,7 @@
 
 import { useCurrency, useTrip } from "@/hooks/use-trip";
 import { ArrowRight, Loader2, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { CurrencySelect } from "./currency-select";
@@ -13,21 +13,10 @@ export function CurrencyConverter({ embedded = false }: { embedded?: boolean }) 
   const { data: trip } = useTrip();
   const tripCurrency = trip?.settings?.currency;
   const [amount, setAmount] = useState("100");
-  const [from, setFrom] = useState("USD");
-  const [to, setTo] = useState("EUR");
-  const [userPicked, setUserPicked] = useState(false);
-
-  // Дефолтная пара — валюта поездки ↔ USD (не жёсткий USD→CNY)
-  useEffect(() => {
-    if (userPicked || !tripCurrency) return;
-    if (tripCurrency === "USD") {
-      setFrom("USD");
-      setTo("EUR");
-    } else {
-      setFrom(tripCurrency);
-      setTo("USD");
-    }
-  }, [tripCurrency, userPicked]);
+  // При смене направления фиксируем обе валюты, даже если данные поездки ещё загружаются.
+  const [pair, setPair] = useState<{ from: string; to: string } | null>(null);
+  const from = pair?.from ?? (tripCurrency || "USD");
+  const to = pair?.to ?? (from === "USD" ? "EUR" : "USD");
 
   const convert = (amt: number, f: string, t: string): number => {
     if (!rates?.rates[f] || !rates?.rates[t]) return 0;
@@ -39,10 +28,7 @@ export function CurrencyConverter({ embedded = false }: { embedded?: boolean }) 
   const result = convert(amountNum, from, to);
   const missingRate = amountNum > 0 && (!rates?.rates[from] || !rates?.rates[to]);
 
-  const swap = () => {
-    setFrom(to);
-    setTo(from);
-  };
+  const swap = () => setPair({ from: to, to: from });
 
   const refreshButton = rates && (
     <button
@@ -90,10 +76,7 @@ export function CurrencyConverter({ embedded = false }: { embedded?: boolean }) 
             <div className="flex gap-2">
               <CurrencySelect
                 value={from}
-                onChange={(code) => {
-                  setFrom(code);
-                  setUserPicked(true);
-                }}
+                onChange={(code) => setPair({ from: code, to })}
                 className="rounded-lg border border-input bg-background px-2 py-2.5 text-sm w-28 min-h-11"
               />
               <input
@@ -121,10 +104,7 @@ export function CurrencyConverter({ embedded = false }: { embedded?: boolean }) 
             <div className="flex gap-2">
               <CurrencySelect
                 value={to}
-                onChange={(code) => {
-                  setTo(code);
-                  setUserPicked(true);
-                }}
+                onChange={(code) => setPair({ from, to: code })}
                 className="rounded-lg border border-input bg-background px-2 py-2.5 text-sm w-28 min-h-11"
               />
               <div className="flex-1 min-h-11 rounded-lg border border-input bg-muted/30 px-3 py-2.5 text-sm text-right font-bold flex items-center justify-end">

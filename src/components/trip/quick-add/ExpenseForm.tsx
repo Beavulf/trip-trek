@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { queueExpense } from "@/lib/budget/offline-expenses";
+import { useIsOnline } from "@/hooks/use-is-online";
+import { useMemo, useState } from "react";
 import { useTrip, useAddExpense, useCurrentTripId } from "@/hooks/use-trip";
 import { useFormDraft } from "@/hooks/use-form-draft";
 import { draftKey, readDraft, writeDraft } from "@/lib/form-draft";
@@ -11,14 +13,16 @@ import { BASE_CURRENCY, currencySymbol } from "@/lib/currencies";
 import { CurrencySelect } from "@/components/trip/currency-select";
 import { expenseSelectableParticipants } from "@/lib/budget";
 import { toBaseCurrency } from "@/lib/budget/convert";
+import { expenseShareText } from "@/lib/budget/format";
 import { FxHint } from "../fx-hint";
 import { CategoryField } from "../budget/CategoryField";
 import { getSavedCurrency, saveCurrency } from "@/lib/currency-pref";
 import { Check, Loader2, Users } from "lucide-react";
 import { toast } from "sonner";
-import { cn, fmtMoney, haptic } from "@/lib/utils";
+import { cn, haptic } from "@/lib/utils";
 import { DayPicker } from "./DayPicker";
 import { DraftNotice } from "./DraftNotice";
+import { toCents } from "@/lib/budget/money";
 import { StickySubmit } from "./StickySubmit";
 
 interface ExpenseFormProps {
@@ -43,6 +47,7 @@ const isExpenseDraftEmpty = (d: ExpenseDraft): boolean => !d.amount.trim() && !d
 export function ExpenseForm({ userId, onDone }: ExpenseFormProps) {
   const { data: trip } = useTrip();
   const tripId = useCurrentTripId();
+  const online = useIsOnline();
   const addExpense = useAddExpense();
   const tripCurrency = trip?.settings?.currency;
   // Черновик прошлого открытия шита (случайный тап по фону, свайп приложения, перезагрузка)
@@ -50,38 +55,20 @@ export function ExpenseForm({ userId, onDone }: ExpenseFormProps) {
   const [draft] = useState(() => readDraft<ExpenseDraft>(storageKey));
   const [restored, setRestored] = useState(() => !!draft && !isExpenseDraftEmpty(draft));
   const [amount, setAmount] = useState(draft?.amount ?? "");
-  const [currencyCode, setCurrencyCode] = useState(() => {
-    if (draft?.currency) return draft.currency;
-    if (typeof window === "undefined") return "USD";
-    return getSavedCurrency(tripId) || "USD";
-  });
-  const [currencyTouched, setCurrencyTouched] = useState(!!draft?.currency);
+  const [chosenCurrency, setCurrencyCode] = useState(() => draft?.currency || getSavedCurrency(tripId));
+  const currencyCode = chosenCurrency || tripCurrency || "USD";
   const [category, setCategory] = useState(draft?.category ?? "food");
   const [description, setDescription] = useState(draft?.description ?? "");
-  const [dayId, setDayId] = useState(draft?.dayId ?? "");
+  const [chosenDay, setDayId] = useState(draft?.dayId ?? "");
+  const dayId = !trip || trip.days.some((d) => d.id === chosenDay)
+    ? chosenDay
+    : trip.days.find((d) => d.dayNumber === trip.currentDayNumber)?.id ?? trip.days[0]?.id ?? "";
   // null = юзер ещё не трогал выбор → дефолт «только я» (личная трата) выводим на рендере,
   // без эффекта с setState. Раньше дефолтом были «все», и личную трату — самый частый случай —
   // приходилось отдельно «снимать» с остальных; делить её на других теперь осознанное действие
   const [splitOverride, setSplitOverride] = useState<Set<string> | null>(
     () => (draft?.split ? new Set(draft.split) : null)
   );
-
-  useEffect(() => {
-    if (!trip?.days?.length) return;
-    if (dayId && trip.days.some((d) => d.id === dayId)) return;
-    const today =
-      trip.days.find((d) => d.dayNumber === trip.currentDayNumber)?.id ??
-      trip.days[0]?.id ??
-      "";
-    setDayId(today);
-  }, [trip, dayId]);
-
-  // Дефолт — валюта поездки, пока пользователь не выбрал свою
-  useEffect(() => {
-    if (currencyTouched || !tripCurrency) return;
-    if (getSavedCurrency(tripId)) return;
-    setCurrencyCode(tripCurrency);
-  }, [tripCurrency, tripId, currencyTouched]);
 
   // «За кого» до первого ручного выбора — только плательщик (я).
   // Зрители вне денег (см. lib/budget/people.ts)
@@ -97,6 +84,9 @@ export function ExpenseForm({ userId, onDone }: ExpenseFormProps) {
   const fx = useRateFor(currencyCode);
   const amountNum = parseFloat(amount) || 0;
   const amountUSD = toBaseCurrency(amountNum, currencyCode, fx.rates) ?? 0;
+  const amountCents = toCents(amountUSD);
+  const validAmount = Number.isSafeInteger(amountCents) && amountCents > 0;
+  const shareText = expenseShareText(amountUSD, splitUsers.size);
   const sym = currencySymbol(currencyCode);
 
   const draftValue = useMemo<ExpenseDraft>(
@@ -123,7 +113,7 @@ export function ExpenseForm({ userId, onDone }: ExpenseFormProps) {
   const submit = () => {
     // Без описания — название категории: сумма и категория — минимум для записи траты
     const desc = description.trim() || EXPENSE_CATEGORIES[category]?.label || "Трата";
-    if (!amountNum) {
+    if (!validAmount) {
       toast.error("Укажите сумму");
       return;
     }
@@ -152,7 +142,8 @@ export function ExpenseForm({ userId, onDone }: ExpenseFormProps) {
     const excludeSelf = !splitUsers.has(userId);
 
     const payload = {
-      amount: Math.round(amountUSD * 100) / 100,
+      tripId,
+      amount: amountCents / 100,
       category,
       description: desc,
       paidById: userId,
@@ -163,8 +154,17 @@ export function ExpenseForm({ userId, onDone }: ExpenseFormProps) {
       originalAmount: amountNum,
       originalCurrency: currencyCode,
     };
+    if (!navigator.onLine) {
+      if (!queueExpense(payload)) {
+        toast.error("Не удалось сохранить трату на устройстве. Проверьте свободное место.");
+        return;
+      }
+      clearAll();
+      onDone();
+      toast.success("Сохранено на устройстве", { description: "Отправим при подключении. До этого не выходите из аккаунта." });
+      return;
+    }
     const snapshot = draftValue;
-    const usd = amountUSD;
     const currency = currencyCode;
 
     // Оптимистично: форма очищается и шит закрывается сразу, трата уже видна в списке
@@ -178,16 +178,12 @@ export function ExpenseForm({ userId, onDone }: ExpenseFormProps) {
         haptic();
         saveCurrency(tripId, currency);
         if (splitWithArr.length > 0) {
-          const splitCount = excludeSelf ? splitWithArr.length : splitWithArr.length + 1;
-          const perPerson = (usd / splitCount).toFixed(2);
           const names = trip?.participants
             .filter((p) => splitWithArr.includes(p.id))
             .map((p) => p.name)
             .join(", ");
           toast.success("Трата добавлена 💸", {
-            description: excludeSelf
-              ? `${names} должны по $${perPerson} → тебе`
-              : `Каждый должен $${perPerson} (включая тебя)`,
+            description: excludeSelf ? `${names} → тебе. ${shareText}` : shareText,
             duration: 5000,
           });
         } else {
@@ -215,18 +211,16 @@ export function ExpenseForm({ userId, onDone }: ExpenseFormProps) {
     setSplitOverride(new Set(participants.map((p) => p.id)));
   };
 
-  const splitCount = splitUsers.size > 0 ? splitUsers.size : 1;
-  const perPerson = amountNum ? (amountNum / splitCount).toFixed(2) : "0";
-
   return (
-    <div className="space-y-3">
+    <div className="flex grow flex-col gap-3">
       {restored && <DraftNotice onClear={clearAll} />}
       {/* Порядок полей — по частоте использования: сумма сразу, день (авто)
           переехал вниз к submit (аудит 2026-10-06) */}
       <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
         <div>
-          <label className="text-xs text-muted-foreground mb-1 block">Сумма ({sym})</label>
+          <label htmlFor="quick-amount" className="text-xs text-muted-foreground mb-1 block">Сумма ({sym})</label>
           <input
+            id="quick-amount"
             type="number"
             inputMode="decimal"
             value={amount}
@@ -246,12 +240,17 @@ export function ExpenseForm({ userId, onDone }: ExpenseFormProps) {
             value={currencyCode}
             onChange={(code) => {
               setCurrencyCode(code);
-              setCurrencyTouched(true);
             }}
             className="rounded-xl border border-input bg-background px-2 py-3.5 text-base input-mobile min-w-[6.5rem]"
           />
         </div>
       </div>
+
+      {amount && fx.ready && !validAmount && (
+        <p role="status" className="text-xs text-destructive">
+          {amountNum > 0 && amountCents === 0 ? "После пересчёта сумма меньше одного цента." : "Введите положительную сумму."}
+        </p>
+      )}
 
       {currencyCode !== BASE_CURRENCY && amountNum > 0 && (
         <p className="text-[11px] -mt-1">
@@ -262,7 +261,8 @@ export function ExpenseForm({ userId, onDone }: ExpenseFormProps) {
       <input
         value={description}
         onChange={(e) => setDescription(e.target.value)}
-        placeholder={`Описание (по умолчанию «${EXPENSE_CATEGORIES[category]?.label ?? "Трата"}»)`}
+        aria-label="Описание траты"
+        placeholder={`Описание · ${EXPENSE_CATEGORIES[category]?.label ?? "Трата"}`}
         maxLength={500}
         className="w-full rounded-xl border border-input bg-background px-3 py-2.5 text-base input-mobile"
       />
@@ -331,20 +331,10 @@ export function ExpenseForm({ userId, onDone }: ExpenseFormProps) {
             );
           })}
           {splitUsers.size > 0 && (
-            <div className="text-[11px] text-primary bg-primary/5 rounded-lg px-2 py-1.5 mt-1 border border-primary/20">
-              {splitUsers.has(userId)
-                ? splitUsers.size === 1
-                  ? <>💡 Личная трата, без долгов. Отметь остальных, чтобы поделить</>
-                  : (
-                      <>
-                        💡 Доля каждого: <b>{sym}{perPerson}</b> ({splitCount} чел.)
-                      </>
-                    )
-                : (
-                    <>
-                      💡 Каждый должен по <b>{sym}{perPerson}</b> тебе ({splitCount} чел.)
-                    </>
-                  )}
+            <div className="text-xs leading-relaxed bg-primary/5 rounded-lg px-2 py-1.5 mt-1 border border-primary/20">
+              {splitUsers.has(userId) && splitUsers.size === 1
+                ? "Личная трата, без долгов. Отметь остальных, чтобы поделить."
+                : <><b className="tabular-nums">{shareText}</b> · {splitUsers.has(userId) ? "включая тебя" : "без тебя"}</>}
             </div>
           )}
           {splitUsers.size === 0 && (
@@ -365,11 +355,11 @@ export function ExpenseForm({ userId, onDone }: ExpenseFormProps) {
         <button
           type="button"
           onClick={submit}
-          disabled={addExpense.isPending || splitUsers.size === 0 || !userId || !fx.ready}
+          disabled={addExpense.isPending || !validAmount || splitUsers.size === 0 || !userId || !fx.ready}
           className="w-full min-h-[48px] rounded-xl bg-primary text-primary-foreground py-3.5 text-base font-medium flex items-center justify-center gap-2 disabled:opacity-50 transition-transform active:scale-[0.98]"
         >
           {addExpense.isPending ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
-          Добавить трату{amountUSD > 0 ? ` · $${amountUSD.toFixed(2)}` : ""}
+          {online ? "Добавить трату" : "Сохранить на устройстве"}{amountUSD > 0 ? ` · $${amountUSD.toFixed(2)}` : ""}
         </button>
       </StickySubmit>
     </div>

@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { Check, Clock, Loader2, LogIn } from "lucide-react";
 import { toast } from "sonner";
-import { useAddExpense } from "@/hooks/use-trip";
+import { useAddExpense, useCurrentTripId } from "@/hooks/use-trip";
 import { useAuth } from "@/hooks/use-auth";
 import type { Participant } from "@/lib/types";
 
@@ -15,6 +15,7 @@ interface MarkSettledButtonProps {
 
 // Кнопка "Отметить перевод" — записывает перевод как специальную трату
 export function MarkSettledButton({ from, to, amount }: MarkSettledButtonProps) {
+  const tripId = useCurrentTripId();
   const addExpense = useAddExpense();
   const { data: session } = useAuth();
   const currentUserId = (session?.user as { id?: string } | undefined)?.id || "";
@@ -24,12 +25,11 @@ export function MarkSettledButton({ from, to, amount }: MarkSettledButtonProps) 
   const submittingRef = useRef(false);
 
   // from = должник, to = кредитор (ему должны)
-  // Кредитор вышел из поездки: подтвердить получение некому — честно говорим об этом,
-  // вместо вечного «Ждём подтверждения» у должника
+  // Вышедший из поездки кредитор больше не может подтвердить получение.
   if (to.former) {
     return (
-      <span className="shrink-0 min-h-11 text-xs text-muted-foreground flex items-center gap-1 px-3 py-2">
-        <Clock className="size-3.5" /> Получатель вышел из поездки
+      <span className="flex min-h-11 items-center gap-1.5 py-2 text-xs text-muted-foreground">
+        <Clock className="size-3.5 shrink-0" /> Получатель вышел из поездки
       </span>
     );
   }
@@ -45,6 +45,7 @@ export function MarkSettledButton({ from, to, amount }: MarkSettledButtonProps) 
     const settlementKey = `settle-${from.id}-${to.id}-${cents}-${Date.now()}`;
     try {
       await addExpense.mutateAsync({
+        tripId,
         amount: cents / 100,
         category: "settlement",
         description: `Перевод: ${from.name} → ${to.name}`,
@@ -100,8 +101,8 @@ export function MarkSettledButton({ from, to, amount }: MarkSettledButtonProps) 
 
   if (isDebtor) {
     return (
-      <span className="shrink-0 min-h-11 text-xs text-muted-foreground flex items-center gap-1 px-3 py-2">
-        <Clock className="size-3.5" /> Ждём подтверждения
+      <span className="flex min-h-11 items-center gap-1.5 py-2 text-xs text-muted-foreground lg:max-w-56">
+        <Clock className="size-3.5 shrink-0" /> Получатель отметит перевод, когда деньги придут
       </span>
     );
   }

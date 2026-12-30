@@ -4,7 +4,12 @@ import { useEffect, useRef } from "react";
 import { io, type Socket } from "socket.io-client";
 import { useQueryClient } from "@tanstack/react-query";
 
+import type { TripSummary } from "@/lib/types";
+import { useTripStore } from "@/lib/trip-store";
+import { forgetOfflineTrip } from "@/lib/offline-copy";
+import { getTripId, setTripId } from "./trip/trip-id";
 import { isUploadBusy } from "@/lib/upload-queue/busy";
+import { tripResume } from "@/lib/trip-resume";
 
 let socket: Socket | null = null;
 
@@ -44,15 +49,73 @@ export function useWebSocket(tripId: string) {
       reconnectionDelayMax: 30000,
     });
 
+    let reconnect = false;
+    let retryJoin: ReturnType<typeof setTimeout> | null = null;
+    const activeSocket = socket;
+    const resume = tripResume({
+      connected: () => activeSocket.connected,
+      available: () => navigator.onLine && document.visibilityState === "visible",
+      join: () => {
+        if (retryJoin) clearTimeout(retryJoin);
+        activeSocket.emit("trip:join", tripId);
+      },
+      reconnect: () => activeSocket.disconnect().connect(),
+    });
+    const revokeAccess = (data: { tripId: string }) => {
+      if (data.tripId !== tripId) return;
+      resume.reset();
+      forgetOfflineTrip(tripId);
+      if (getTripId() !== tripId) return;
+      const store = useTripStore.getState();
+      store.setQuickAddOpen(false);
+      store.setBudgetAddOpen(false);
+      store.setActiveTab("dashboard");
+      store.setPendingTripId(null);
+      void qc.cancelQueries({ queryKey: ["trips"] });
+      qc.setQueriesData<{ id: string }[]>({ queryKey: ["trips"] }, (old) => old?.filter((t) => t.id !== tripId));
+      setTripId("");
+      qc.removeQueries({ predicate: (q) => q.queryKey[1] === tripId });
+      void qc.invalidateQueries({ queryKey: ["trips"] });
+      void import("sonner").then(({ toast }) => toast.info("Доступ к поездке закрыт"));
+    };
+    socket.on("trip:access-revoked", revokeAccess);
+    socket.on("trip:error", (data: { tripId: string; error: string }) => {
+      if (data.tripId !== tripId) return;
+      resume.answered();
+      if (data.error === "not a member") return revokeAccess(data);
+      if (retryJoin) clearTimeout(retryJoin);
+      retryJoin = setTimeout(() => {
+        if (socket?.connected) socket.emit("trip:join", tripId);
+      }, 3000);
+    });
+
+    // Обновляем после подтверждения комнаты, чтобы не потерять события между
+    // чтением HTTP и входом. При первом подключении сверяем роль без полного рефетча.
+    socket.on("trip:ready", (data: { tripId: string; role: string }) => {
+      if (data.tripId !== tripId) return;
+      resume.answered();
+      if (retryJoin) clearTimeout(retryJoin);
+      const me = useTripStore.getState().currentUserId || localStorage.getItem("triptrek-current-user-id");
+      const summary = qc.getQueryData<TripSummary>(["trip", tripId]);
+      if (reconnect) {
+        reconnect = false;
+        void qc.invalidateQueries({ predicate: (q) => q.queryKey[1] === tripId || q.queryKey[0] === "trips" });
+      } else if (summary?.participants.find((p) => p.id === me)?.role !== data.role) {
+        void qc.invalidateQueries({ queryKey: ["trip", tripId] });
+      }
+      window.dispatchEvent(new Event(SOCKET_READY_EVENT));
+    });
+
     socket.on("connect", () => {
       console.log("[WS] Connected:", socket?.id);
       connectedRef.current = true;
       socket?.emit("trip:join", tripId);
-      window.dispatchEvent(new Event(SOCKET_READY_EVENT));
     });
 
     socket.on("disconnect", () => {
-      console.log("[WS] Disconnected");
+      resume.answered();
+      reconnect = true;
+      if (retryJoin) clearTimeout(retryJoin);
       connectedRef.current = false;
     });
 
@@ -81,6 +144,19 @@ export function useWebSocket(tripId: string) {
       if (flushTimer) clearTimeout(flushTimer);
       flushTimer = setTimeout(flushInvalidations, DEBOUNCE_MS);
       if (!maxTimer) maxTimer = setTimeout(flushInvalidations, MAX_WAIT_MS);
+    };
+
+    // Чат не должен ждать, пока закончится загрузка целого альбома. События
+    // быстрой серии объединяем в отдельное короткое окно с верхней границей.
+    let boardTimer: ReturnType<typeof setTimeout> | null = null;
+    let boardStart = 0;
+    const queueBoard = () => {
+      if (boardTimer) clearTimeout(boardTimer);
+      else boardStart = Date.now();
+      boardTimer = setTimeout(() => {
+        boardTimer = null;
+        void qc.invalidateQueries({ queryKey: ["board", tripId] });
+      }, Math.max(0, Math.min(140, boardStart + 480 - Date.now())));
     };
 
     // Real-time events → invalidate queries
@@ -141,24 +217,24 @@ export function useWebSocket(tripId: string) {
 
     socket.on("board:added", (data: { tripId: string; userId?: string }) => {
       if (data.tripId === tripId) {
-        invalidateDebounced(["board"]);
+        queueBoard();
         // P1 #9: anti double-toast — actor уже видел toast при отправке
         // Toast для других показывается через notification (publish из ws-bus)
       }
     });
 
     socket.on("board:deleted", (data: { tripId: string }) => {
-      if (data.tripId === tripId) invalidateDebounced(["board"]);
+      if (data.tripId === tripId) queueBoard();
     });
 
     // P1 #7: pin sync — invalidate board (без notification "новое сообщение")
     socket.on("board:pinned", (data: { tripId: string }) => {
-      if (data.tripId === tripId) invalidateDebounced(["board"]);
+      if (data.tripId === tripId) queueBoard();
     });
 
     // Редактирование / реакции — тихая синхронизация (без тостов и push)
     socket.on("board:updated", (data: { tripId: string }) => {
-      if (data.tripId === tripId) invalidateDebounced(["board"]);
+      if (data.tripId === tripId) queueBoard();
     });
 
     socket.on("checklist:updated", (data: { tripId: string }) => {
@@ -188,8 +264,17 @@ export function useWebSocket(tripId: string) {
       if (data.tripId === tripId) invalidateDebounced(["budget-plan"], ["trip"]);
     });
 
-    socket.on("trip:updated", (data: { tripId: string }) => {
-      if (data.tripId === tripId) invalidateDebounced(["trip"]);
+    socket.on("trip:updated", (data: { tripId: string; membershipChanged?: boolean }) => {
+      if (data.tripId !== tripId) return;
+      if (data.membershipChanged) {
+        void qc.invalidateQueries({ queryKey: ["trip", tripId] });
+        void qc.invalidateQueries({ queryKey: ["trips"] });
+        void qc.invalidateQueries({ queryKey: ["trip-bans", tripId] });
+        void qc.invalidateQueries({ queryKey: ["member-debts", tripId] });
+      } else invalidateDebounced(["trip", tripId], ["trips"]);
+    });
+    socket.on("share:updated", (data: { tripId: string }) => {
+      if (data.tripId === tripId) invalidateDebounced(["trip-share", tripId]);
     });
 
     // Toast + push уведомления
@@ -197,11 +282,16 @@ export function useWebSocket(tripId: string) {
     socket.on("notification", (data: { type: string; message: string; emoji: string; actorUserId?: string | null }) => {
       // Бейдж уведомлений теперь живёт на WS-событии; поллинг в useNotifications
       // остался страховочным fallback'ом (60 c)
-      qc.invalidateQueries({ queryKey: ["notifications"] });
+      invalidateDebounced(["notifications"]);
+      // В открытом чате сообщение уже видно. Не накрываем его копией и
+      // не вызываем ещё одно системное уведомление поверх серверного push.
+      const chat = data.type === "board";
+      if (chat && document.visibilityState === "visible" &&
+          useTripStore.getState().activeTab === "board" && document.querySelector('[data-section="board"]')) return;
 
       // Skip toast for the actor — they already got a local success toast.
       // Also skip broken payloads ("undefined добавил…").
-      const currentUserId = typeof window !== "undefined" ? localStorage.getItem("triptrek-current-user-id") : null;
+      const currentUserId = qc.getQueryData<{ user?: { id: string } }>(["auth-session"])?.user?.id;
       if (data.actorUserId && currentUserId && data.actorUserId === currentUserId) {
         return;
       }
@@ -211,41 +301,45 @@ export function useWebSocket(tripId: string) {
 
       import("sonner").then(({ toast }) => {
         toast.success(data.message, {
+          id: chat ? `board-${tripId}` : undefined,
           icon: data.emoji,
           duration: 4000,
         });
       });
 
-      // Отправляем push (если разрешено)
-      if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
-        navigator.serviceWorker?.ready.then((reg) => {
-          reg.showNotification("TripTrek", {
-            body: data.message,
-            icon: "/icon-192.png",
-            badge: "/icon-192.png",
-            tag: data.type,
-            // @ts-expect-error - vibration works on supported devices
-      vibrate: [100, 50, 100],
-          });
-        }).catch(() => {});
-      }
+      // Системные уведомления доставляет push-send.ts с учётом подписок
+      // устройства. Разрешение браузера само по себе не означает подписку.
     });
 
     // bfcache: страница с открытым WebSocket не попадает в back/forward cache.
     // При уходе со страницы закрываем сокет, при возврате (persisted) — поднимаем
     // и перезапрашиваем данные: пока страница была заморожена, мир мог измениться.
+    let suspended = false;
+    const onVisibilityChange = () => {
+      if (suspended) return;
+      if (document.visibilityState === "hidden") resume.hidden();
+      else resume.visible();
+    };
     const onPageHide = () => {
+      suspended = true;
+      resume.reset();
       socket?.disconnect();
     };
     const onPageShow = (e: PageTransitionEvent) => {
       if (!e.persisted) return;
+      suspended = false;
       socket?.connect();
-      qc.invalidateQueries();
     };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("online", resume.online);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
 
     return () => {
+      resume.reset();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", resume.online);
+      if (boardTimer) clearTimeout(boardTimer);
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
       if (flushTimer) clearTimeout(flushTimer);
@@ -253,6 +347,8 @@ export function useWebSocket(tripId: string) {
       flushTimer = null;
       maxTimer = null;
       pendingKeys.clear();
+      if (retryJoin) clearTimeout(retryJoin);
+      socket?.removeAllListeners();
       // Leave the old trip room before disconnecting
       const oldTripId = currentTripIdRef.current;
       if (oldTripId && socket?.connected) {

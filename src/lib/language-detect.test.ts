@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { detectLanguage, googleTranslateUrl, guessPackLanguage, voiceMatches } from "./language-detect";
+import { phraseLanguages, detectLanguage, googleTranslateUrl, guessPackLanguage, voiceMatches } from "./language-detect";
 
 describe("detectLanguage", () => {
+  it("каждый ручной выбор доступен для озвучки по своему коду", () => {
+    expect(phraseLanguages).toContainEqual({ code: "pt", label: "Португальский" });
+    for (const { code } of phraseLanguages) expect(detectLanguage("hello", code).langPrefix).toBe(code);
+  });
   it.each([
     ["こんにちは", "ja"],
     ["你好", "zh"],

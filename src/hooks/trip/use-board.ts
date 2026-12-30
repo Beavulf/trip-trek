@@ -1,7 +1,7 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { getTripId, useCurrentTripId } from "./trip-id";
+import { queryOptions, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useCurrentTripId } from "./trip-id";
 
 // === Board (чат поездки) ===
 export interface BoardMessageUser {
@@ -73,19 +73,24 @@ function normalize(msg: Record<string, unknown>): BoardMessage {
 }
 
 // Чат-поток: по возрастанию времени. enabled !!tripId.
-export function useBoard() {
-  const tripId = useCurrentTripId();
-  return useQuery<BoardMessage[]>({
+export function boardOptions(tripId: string) {
+  return queryOptions<BoardMessage[]>({
     queryKey: ["board", tripId],
     queryFn: async () => {
       if (!tripId) return [];
       const r = await fetch(`/api/board?tripId=${tripId}`);
-      if (!r.ok) throw new Error("fetch board failed");
+      if (!r.ok) throw Object.assign(new Error("fetch board failed"), { status: r.status });
       const data = await r.json();
-      return Array.isArray(data) ? data.map(normalize) : [];
+      if (!Array.isArray(data)) throw new Error("Некорректный ответ чата");
+      return data.map(normalize);
     },
     enabled: !!tripId,
   });
+}
+
+export function useBoard() {
+  const tripId = useCurrentTripId();
+  return useQuery(boardOptions(tripId));
 }
 
 export interface SendBoardArgs {
@@ -105,18 +110,19 @@ export function useAddBoardMessage() {
       const r = await fetch("/api/board", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, replyToId: replyToId || undefined, tripId: getTripId() }),
+        body: JSON.stringify({ content, replyToId: replyToId || undefined, tripId }),
       });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(body?.error || `Ошибка ${r.status}`);
-      return body;
+      if (!body?.id || body.tripId !== tripId) throw new Error("Сервер не подтвердил отправку сообщения");
+      return normalize(body);
     },
     onMutate: async ({ content, replyToId, author }) => {
       if (!tripId) return;
       await qc.cancelQueries({ queryKey: ["board", tripId] });
       const prev = qc.getQueryData<BoardMessage[]>(["board", tripId]);
       const temp: BoardMessage = {
-        id: `temp-${Date.now()}`,
+        id: `temp-${crypto.randomUUID()}`,
         content,
         userId: author?.id ?? null,
         user: author ?? null,
@@ -134,13 +140,23 @@ export function useAddBoardMessage() {
         if (parent) temp.replyTo = { id: parent.id, content: parent.content, user: parent.user };
       }
       qc.setQueryData<BoardMessage[]>(["board", tripId], (old) => [...(old || []), temp]);
-      return { prev };
+      return { tempId: temp.id, tripId };
+    },
+    onSuccess: (saved, _vars, ctx) => {
+      if (!ctx) return;
+      // Полный ответ уже есть у отправителя. Если WebSocket успел принести
+      // более новую версию с реакциями, убираем только временную строку.
+      qc.setQueryData<BoardMessage[]>(["board", ctx.tripId], (old) => {
+        if (!old) return old;
+        if (old.some(item => item.id === saved.id)) return old.filter(item => item.id !== ctx.tempId);
+        if (!old.some(item => item.id === ctx.tempId)) return [...old, saved];
+        return old.map(item => item.id === ctx.tempId ? saved : item);
+      });
     },
     onError: (_err, _vars, ctx) => {
-      if (ctx?.prev && tripId) qc.setQueryData(["board", tripId], ctx.prev);
-    },
-    onSettled: () => {
-      if (tripId) qc.invalidateQueries({ queryKey: ["board", tripId] });
+      if (!ctx) return;
+      qc.setQueryData<BoardMessage[]>(["board", ctx.tripId], (old) => old?.filter(m => m.id !== ctx.tempId));
+      void qc.invalidateQueries({ queryKey: ["board", ctx.tripId] });
     },
   });
 }
@@ -165,6 +181,7 @@ export function useEditBoardMessage() {
 
 // Тогл своей реакции
 export function useToggleBoardReaction() {
+  const tripId = useCurrentTripId();
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async ({ id, reaction }: { id: string; reaction: string }) => {
@@ -178,7 +195,6 @@ export function useToggleBoardReaction() {
       return body;
     },
     onMutate: async ({ id, reaction }) => {
-      const tripId = getTripId();
       if (!tripId) return;
       await qc.cancelQueries({ queryKey: ["board", tripId] });
       const prev = qc.getQueryData<BoardMessage[]>(["board", tripId]);
@@ -197,11 +213,10 @@ export function useToggleBoardReaction() {
           return { ...m, reactions: next };
         })
       );
-      return { prev };
+      return { tripId, prev };
     },
     onError: (_err, _vars, ctx) => {
-      const tripId = getTripId();
-      if (ctx?.prev && tripId) qc.setQueryData(["board", tripId], ctx.prev);
+      if (ctx?.prev) qc.setQueryData(["board", ctx.tripId], ctx.prev);
     },
     onSettled: () => qc.invalidateQueries({ queryKey: ["board"] }),
   });

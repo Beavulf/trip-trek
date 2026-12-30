@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { getTripId, useCurrentTripId } from "./trip-id";
+import { useCurrentTripId } from "./trip-id";
 import { fetchWithOfflineCopy } from "@/lib/offline-copy";
 
 // === Info ===
@@ -29,18 +29,20 @@ export function useInfo() {
       });
     },
     enabled: !!tripId,
+    networkMode: "offlineFirst",
   });
 }
 
 // P0 #5: tripId in body (was missing → always 400); P1 #8: throw on !ok
 export function useAddInfo() {
+  const tripId = useCurrentTripId();
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (data: { type: string; title: string; content: string; icon?: string }) => {
       const r = await fetch("/api/info", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...data, tripId: getTripId() }),
+        body: JSON.stringify({ ...data, tripId }),
       });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) {

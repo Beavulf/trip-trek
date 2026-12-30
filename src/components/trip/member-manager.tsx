@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, Eye, EyeOff, Crown, ShieldCheck, UserMinus } from "lucide-react";
+import { Ban, Eye, EyeOff, Crown, ShieldCheck, UserMinus, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/use-auth";
@@ -55,7 +55,12 @@ export function MemberManager({
   refetch: () => Promise<unknown>;
   detailed?: boolean;
 }) {
+  return <MemberList key={`${tripId}:${members.find((m) => m.role === "owner")?.id}`} tripId={tripId} members={members} refetch={refetch} detailed={detailed} />;
+}
+
+function MemberList({ tripId, members, refetch, detailed }: Parameters<typeof MemberManager>[0]) {
   const { data: session } = useAuth();
+  const [expanded, setExpanded] = useState<string | null>(null);
   const qc = useQueryClient();
   const [pending, setPending] = useState<{ kind: "remove" | "ban" | "transfer"; userId: string; name: string } | null>(null);
   // Долги исключаемого/блокируемого — предупреждение в диалоге (не блокирует)
@@ -63,9 +68,9 @@ export function MemberManager({
 
   const ownerMember = members.find((m) => m.role === "owner");
   const isOwner = !!session?.user?.id && ownerMember?.id === session.user.id;
-  const others = detailed ? members.filter((m) => m.role !== "owner") : members.filter((m) => m.role !== "owner");
+  const others = members.filter((m) => m.role !== "owner");
 
-  const { data: bans } = useQuery<BanRow[]>({
+  const { data: bans, isError: bansError, refetch: refetchBans } = useQuery<BanRow[]>({
     queryKey: ["trip-bans", tripId],
     queryFn: async () => {
       const r = await fetch(`/api/participants/ban?tripId=${tripId}`);
@@ -86,11 +91,14 @@ export function MemberManager({
       if (!r.ok) throw new Error(json.error || "Не получилось");
       return json;
     },
-    onSuccess: () => {
+    onSuccess: async (_result, { body, method }) => {
       setPending(null);
-      void refetch();
+      setExpanded(null);
+      await refetch();
       qc.invalidateQueries({ queryKey: ["trip-bans", tripId] });
-      toast.success("Готово — участник получил уведомление");
+      toast.success(method === "PATCH"
+        ? body?.role === "owner" ? "Владение передано" : body?.role === "viewer" ? "Теперь доступно только чтение" : "Права участника восстановлены"
+        : method === "POST" ? "Участник заблокирован" : "Состав поездки обновлён");
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -103,7 +111,7 @@ export function MemberManager({
   return (
     <>
       <div className={cn("space-y-2", detailed && "rounded-2xl border border-border p-3")}>
-        <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+        <span className="text-sm font-semibold text-foreground">
           {detailed ? `Участники · ${members.length}` : "Управление участниками"}
         </span>
         <div className={cn(detailed ? "space-y-0.5" : "divide-y divide-border -mx-1")}>
@@ -111,36 +119,31 @@ export function MemberManager({
             const isRowOwner = m.role === "owner";
             const manageable = isOwner && !isRowOwner;
             return (
-              <div key={m.id} className={cn("flex items-center gap-2.5", detailed ? "px-1 py-2" : "px-1 py-2")}>
-                <UserAvatar
-                  name={m.name}
-                  emoji={m.emoji}
-                  color={m.color}
-                  avatarUrl={m.avatarUrl}
-                  className={detailed ? "size-9 text-base" : "size-8 text-sm border-2 border-card"}
-                />
-                <div className="flex-1 min-w-0">
-                  <div className="text-xs font-medium truncate flex items-center gap-1.5">
-                    <span className="truncate">{m.name}</span>
-                    {isRowOwner && (
-                      <span className="text-[8px] font-black uppercase tracking-wider text-amber-600 dark:text-amber-400 shrink-0">
-                        владелец
-                      </span>
-                    )}
-                    {m.role === "viewer" && (
-                      <span className="text-[8px] font-black uppercase tracking-wider text-cyan-600 dark:text-cyan-400 shrink-0">
-                        зритель
-                      </span>
-                    )}
-                  </div>
-                  {detailed && (
-                    <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground/80 truncate">
-                      {m.email ? `${m.email} · ` : ""}в поездке с {fmtJoined(m.joinedAt) || "—"}
+              <div key={m.id} className="py-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <UserAvatar name={m.name} emoji={m.emoji} color={m.color} avatarUrl={m.avatarUrl} className="size-9 shrink-0 text-base" />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium">{m.name}</div>
+                    <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                      {isRowOwner && <Crown className="size-3.5 text-amber-600 dark:text-amber-400" />}
+                      {m.role === "viewer" && <Eye className="size-3.5" />}
+                      {isRowOwner ? "Владелец" : m.role === "viewer" ? "Зритель" : "Участник"}
+                      {detailed && m.joinedAt && <span className="truncate">· с {fmtJoined(m.joinedAt)}</span>}
                     </div>
+                    {detailed && m.email && <div title={m.email} className="truncate text-xs text-muted-foreground">{m.email}</div>}
+                  </div>
+                  {manageable && (
+                    <button type="button" className="flex min-h-11 items-center gap-1 rounded-xl px-2 text-xs font-medium hover:bg-accent" aria-expanded={expanded === m.id}
+                      aria-label={`Управлять доступом · ${m.name}`} onClick={() => setExpanded(expanded === m.id ? null : m.id)}>
+                      Доступ <ChevronDown className={cn("size-4 transition-transform", expanded === m.id && "rotate-180")} />
+                    </button>
                   )}
                 </div>
-                {manageable && (
-                  <div className="flex items-center gap-0.5 shrink-0">
+                {manageable && expanded === m.id && (
+                  <fieldset disabled={memberAction.isPending} className="mt-2 grid gap-1 rounded-xl bg-muted/50 p-1 text-left text-sm disabled:opacity-60">
+                    <p className="px-2 pt-2 text-xs leading-relaxed text-muted-foreground">
+                      {m.role === "viewer" ? "Зритель читает чат и смотрит поездку. Участник может писать, добавлять места и расходы." : "Если дать только чтение, участник сможет смотреть поездку, но не сможет менять её и писать в чат."}
+                    </p>
                     <button
                       type="button"
                       title={m.role === "viewer" ? "Вернуть участником" : "Сделать зрителем (только смотрит)"}
@@ -152,52 +155,48 @@ export function MemberManager({
                           body: { role: m.role === "viewer" ? "member" : "viewer" },
                         })
                       }
-                      className={cn(
-                        "size-9 rounded-lg grid place-items-center transition-colors",
-                        m.role === "viewer"
-                          ? "text-cyan-600 hover:text-cyan-500 hover:bg-accent"
-                          : "text-muted-foreground hover:text-cyan-500 hover:bg-accent"
-                      )}
+                      className="flex min-h-11 items-center gap-2 rounded-lg px-2 font-medium hover:bg-card"
                     >
                       {m.role === "viewer" ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                      {m.role === "viewer" ? "Вернуть права участника" : "Сделать зрителем"}
                     </button>
                     <button
                       type="button"
                       title="Передать владение"
                       aria-label={`Передать владение ${m.name}`}
                       onClick={() => setPending({ kind: "transfer", userId: m.id, name: m.name })}
-                      className="size-9 rounded-lg grid place-items-center text-muted-foreground hover:text-amber-500 hover:bg-accent transition-colors"
+                      className="flex min-h-11 items-center gap-2 rounded-lg px-2 hover:bg-card"
                     >
-                      <Crown className="size-4" />
+                      <Crown className="size-4" /> Передать владение
                     </button>
                     <button
                       type="button"
                       title="Исключить из поездки"
                       aria-label={`Исключить ${m.name}`}
                       onClick={() => setPending({ kind: "remove", userId: m.id, name: m.name })}
-                      className="size-9 rounded-lg grid place-items-center text-muted-foreground hover:text-destructive hover:bg-accent transition-colors"
+                      className="flex min-h-11 items-center gap-2 rounded-lg px-2 text-destructive hover:bg-card"
                     >
-                      <UserMinus className="size-4" />
+                      <UserMinus className="size-4" /> Исключить из поездки
                     </button>
                     <button
                       type="button"
                       title="Заблокировать в поездке"
                       aria-label={`Заблокировать ${m.name}`}
                       onClick={() => setPending({ kind: "ban", userId: m.id, name: m.name })}
-                      className="size-9 rounded-lg grid place-items-center text-muted-foreground hover:text-destructive hover:bg-accent transition-colors"
+                      className="flex min-h-11 items-center gap-2 rounded-lg px-2 text-destructive hover:bg-card"
                     >
-                      <Ban className="size-4" />
+                      <Ban className="size-4" /> Заблокировать
                     </button>
-                  </div>
+                  </fieldset>
                 )}
               </div>
             );
           })}
         </div>
-        {isOwner && others.length > 0 && (
-          <p className="text-[10px] text-muted-foreground leading-snug">
-            Заблокированный не сможет вернуться по ссылке-приглашению. Участник получит уведомление.
-          </p>
+        {isOwner && bansError && (
+          <button type="button" onClick={() => void refetchBans()} className="min-h-11 text-xs text-muted-foreground">
+            Не удалось загрузить список блокировок. Повторить
+          </button>
         )}
       </div>
 
@@ -217,6 +216,7 @@ export function MemberManager({
               <span className="text-xs font-medium truncate flex-1 min-w-0">{b.user.name}</span>
               <button
                 type="button"
+                disabled={memberAction.isPending}
                 onClick={() =>
                   memberAction.mutate({
                     url: `/api/participants/ban?tripId=${tripId}&userId=${b.user.id}`,
@@ -234,7 +234,7 @@ export function MemberManager({
       )}
 
       {/* Подтверждение */}
-      <AlertDialog open={!!pending} onOpenChange={(v) => !v && setPending(null)}>
+      <AlertDialog open={isOwner && !!pending && others.some((m) => m.id === pending.userId)} onOpenChange={(v) => !v && setPending(null)}>
         <AlertDialogContent className="max-w-sm rounded-3xl">
           {pending?.kind === "remove" && (
             <>
@@ -248,6 +248,7 @@ export function MemberManager({
               <AlertDialogFooter className="gap-2">
                 <AlertDialogCancel className="mt-0 rounded-xl">Отмена</AlertDialogCancel>
                 <AlertDialogAction
+                  disabled={memberAction.isPending}
                   onClick={(e) => {
                     e.preventDefault();
                     memberAction.mutate({ url: `/api/participants/${pending.userId}?tripId=${tripId}`, method: "DELETE" });
@@ -272,6 +273,7 @@ export function MemberManager({
               <AlertDialogFooter className="gap-2">
                 <AlertDialogCancel className="mt-0 rounded-xl">Отмена</AlertDialogCancel>
                 <AlertDialogAction
+                  disabled={memberAction.isPending}
                   onClick={(e) => {
                     e.preventDefault();
                     memberAction.mutate({
@@ -292,12 +294,13 @@ export function MemberManager({
               <AlertDialogHeader>
                 <AlertDialogTitle>Передать владение {pending.name}?</AlertDialogTitle>
                 <AlertDialogDescription>
-                  Ты станешь обычным участником, а {pending.name} — владельцем: сможет управлять составом и приглашать.
+                  Вы станете обычным участником. Новый владелец сможет менять состав поездки и решать, кто видит публичную страницу.
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter className="gap-2">
                 <AlertDialogCancel className="mt-0 rounded-xl">Отмена</AlertDialogCancel>
                 <AlertDialogAction
+                  disabled={memberAction.isPending}
                   onClick={(e) => {
                     e.preventDefault();
                     memberAction.mutate({

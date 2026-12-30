@@ -17,7 +17,10 @@ import { useTripStore, type QuickAddMode } from "@/lib/trip-store";
 
 // exifr (~100 KB) живёт в PhotoForm — в первичный бандл не тянем (аудит 2026-09-13);
 // чанк дополнительно прогревается на касании FAB (app-shell, аудит 2026-10-06)
-const PhotoForm = dynamic(() => import("./PhotoForm").then((m) => m.PhotoForm), { ssr: false });
+const PhotoForm = dynamic(() => import("./PhotoForm").then((m) => m.PhotoForm), {
+  ssr: false,
+  loading: () => <div className="h-32 rounded-2xl bg-muted" role="status" aria-label="Готовим форму фото" />,
+});
 
 const MODES = [
   { key: "photo", label: "Фото", icon: Camera, color: "#06b6d4" },
@@ -46,6 +49,8 @@ export function QuickAddSheet({ open, onOpenChange }: { open: boolean; onOpenCha
       panelRef={panelRef}
       role="dialog"
       ariaLabel="Быстрое добавление"
+      maxHeightClass="h-[min(42rem,92dvh)] max-h-[92dvh]"
+      contentClassName="flex grow flex-col"
     >
       {/* Содержимое монтируется на каждое открытие: режим и формы стартуют чистыми,
           а не сбрасываются эффектом после закрытия */}
@@ -154,7 +159,7 @@ function QuickAddBody({ onClose }: { onClose: () => void }) {
         })}
       </div>
 
-      <div className="mt-3">
+      <div className="mt-3 flex grow flex-col">
         {!userId ? (
           // Пока сессия грузится, «Войдите» — ложь: показываем ожидание, а не требование входа
           status === "loading" ? (

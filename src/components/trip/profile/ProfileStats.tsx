@@ -1,6 +1,5 @@
 "use client";
 
-import { motion } from "framer-motion";
 import { IdCard } from "lucide-react";
 import type { UserProfile } from "./types";
 
@@ -16,10 +15,7 @@ export function ProfileStats({ profile }: { profile: UserProfile }) {
   ];
 
   return (
-    <motion.section
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.05 }}
+    <section
       className="rounded-2xl bg-card border border-border overflow-hidden"
       aria-label="Статистика"
     >
@@ -40,6 +36,6 @@ export function ProfileStats({ profile }: { profile: UserProfile }) {
           </div>
         ))}
       </div>
-    </motion.section>
+    </section>
   );
 }

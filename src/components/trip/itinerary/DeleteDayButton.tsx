@@ -14,7 +14,7 @@ interface DeleteDayButtonProps {
 export function DeleteDayButton({ dayId, dayNumber }: DeleteDayButtonProps) {
   const deleteDay = useDeleteDay();
   const { data: days } = useRouteDays();
-  const { setSelectedDay } = useTripStore();
+  const setSelectedDay = useTripStore((s) => s.setSelectedDay);
   const [confirming, setConfirming] = useState(false);
 
   const isLastDay = (days?.length ?? 1) <= 1;

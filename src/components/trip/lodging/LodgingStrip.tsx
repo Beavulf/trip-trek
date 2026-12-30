@@ -25,7 +25,7 @@ interface LodgingStripProps {
 
 export function LodgingStrip({ selectedDayKey, todayKey, startKey, lastKey, canEdit }: LodgingStripProps) {
   const { data: lodgings } = useLodgings();
-  const { setActiveTab } = useTripStore();
+  const setActiveTab = useTripStore((s) => s.setActiveTab);
   const [taxi, setTaxi] = useState<Lodging | null>(null);
 
   const list = lodgings ?? [];

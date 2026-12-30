@@ -3,7 +3,6 @@
 import { useFeedbackUnread } from "@/hooks/use-feedback";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { motion } from "framer-motion";
 import { ArrowRight, Bell, Check, ChevronDown, Crown, GraduationCap, KeyRound, Loader2, MessageSquarePlus, Monitor, Moon, Settings, Shield, Sparkles, Sun, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useTheme } from "next-themes";
@@ -12,7 +11,6 @@ import { LearningCenter } from "@/components/trip/onboarding/learning-center";
 import { tourHref } from "@/lib/onboarding";
 import type { UserProfile } from "./types";
 import { PushToggle } from "./PushToggle";
-import { InstallAppRow } from "./InstallApp";
 import { PasswordField } from "@/components/auth/password-field";
 import { AiKeyHelp } from "../ai-key-help";
 
@@ -194,10 +192,7 @@ export function ProfileSettings({ profile, setPremiumOpen, onReportBug, isAdmin,
   };
 
   return (
-    <motion.section
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.2 }}
+    <section
       className="rounded-2xl bg-card border border-border overflow-hidden"
     >
       <div className="px-4 py-3 border-b border-border flex items-center gap-2">
@@ -276,14 +271,10 @@ export function ProfileSettings({ profile, setPremiumOpen, onReportBug, isAdmin,
           </div>
           <div className="flex-1 min-w-0">
             <div className="text-sm font-medium">Push-уведомления</div>
-            <div className="text-xs text-muted-foreground">Оповещения о поездках</div>
+            <div className="text-xs text-muted-foreground">На этом устройстве</div>
           </div>
           <PushToggle />
         </div>
-
-        {/* Установить как приложение: Android — родной диалог, iOS/in-app — инструкция.
-            В установленном виде строка исчезает сама, поэтому не бросается в глаза */}
-        <InstallAppRow />
 
         {/* Свой ключ ИИ — BYOK: переводчик фраз, советы шефа, ИИ-рассказ */}
         <div id="ai-key" className="scroll-mt-20">
@@ -555,6 +546,6 @@ export function ProfileSettings({ profile, setPremiumOpen, onReportBug, isAdmin,
           </div>
         </div>
       </div>
-    </motion.section>
+    </section>
   );
 }

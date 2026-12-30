@@ -1,6 +1,10 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTabState } from "./tab-memory";
+
+import { useIsOnline } from "@/hooks/use-is-online";
+
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import {
   Ban,
@@ -28,6 +32,8 @@ import {
   useTrip,
   useCurrentTripId,
 } from "@/hooks/use-trip";
+import { clearDraft, draftKey as userDraftKey, readDraft, writeDraft } from "@/lib/form-draft";
+import { SectionCover } from "./section-cover";
 import { useAuth } from "@/hooks/use-auth";
 import { MobileBottomSheet } from "./mobile-bottom-sheet";
 
@@ -69,71 +75,42 @@ const MAX_MOOD_TILES = 40;
 
 export function Journal() {
   const tripId = useCurrentTripId();
-  const { data: entries, isLoading, error: entriesError, refetch: refetchEntries } = useJournal();
-  const { data: trip, error: tripError, isLoading: tripLoading, refetch: refetchTrip } = useTrip();
+  const { data: entries, isLoading, isPaused, error: entriesError, refetch: refetchEntries } = useJournal();
+  const online = useIsOnline();
+  const { data: trip, isPaused: tripPaused, error: tripError, isLoading: tripLoading, refetch: refetchTrip } = useTrip();
   const { data: session } = useAuth();
   const currentUserId = (session?.user as { id?: string } | undefined)?.id || "";
   const add = useAddJournal();
   const editEntry = useEditJournal();
   const del = useDeleteJournal();
-  const { setActiveTab, setTripSwitcherOpen } = useTripStore();
+  const setActiveTab = useTripStore((s) => s.setActiveTab);
+  const setTripSwitcherOpen = useTripStore((s) => s.setTripSwitcherOpen);
   const reduceMotion = useReducedMotion();
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const restoringRef = useRef(false);
 
-  // Композер
-  const [content, setContent] = useState("");
-  const [mood, setMood] = useState<string>("😊");
-  const [dayId, setDayId] = useState("");
-  const [placeholder, setPlaceholder] = useState(`Что запомнилось сегодня?`);
+  // Безымянный черновик прежней версии мог принадлежать другому участнику на этом телефоне.
+  const draftKey = userDraftKey("journal-page", tripId, currentUserId);
+  const [draft] = useState(() => readDraft<{ content?: string; mood?: string; dayId?: string }>(draftKey));
+  const [content, setContent] = useState(typeof draft?.content === "string" ? draft.content : "");
+  const [mood, setMood] = useState<string>(draft?.mood && isValidMood(draft.mood) ? draft.mood : "😊");
+  const [pickedDay, setDayId] = useState(draft?.dayId ?? "");
+  const dayId = trip?.days.some((d) => d.id === pickedDay) ? pickedDay
+    : trip?.days.find((d) => d.dayNumber === trip.currentDayNumber)?.id ?? trip?.days.at(-1)?.id ?? "";
+  const placeholder = "Что запомнилось сегодня?";
   // Фильтры
-  const [authorFilter, setAuthorFilter] = useState<string>("all");
-  const [moodFilter, setMoodFilter] = useState<string | null>(null);
+  const [authorFilter, setAuthorFilter] = useTabState<string>("authorFilter", "all");
+  const [moodFilter, setMoodFilter] = useTabState<string | null>("moodFilter", null);
   // Шторка записи
   const [sheetId, setSheetId] = useState<string | null>(null);
   // Порционный рендер глав (аудит 2026-09-13): длинный дневник не маунтим целиком
-  const [dayGroupLimit, setDayGroupLimit] = useState(5);
+  const [dayGroupLimit, setDayGroupLimit] = useTabState("dayGroupLimit", 5);
 
-  /* Черновик живёт в localStorage по поездке. При смене поездки состояние
-     сбрасываем (не early-return): иначе текст из поездки A уедет в черновик B */
-  const draftKey = tripId ? `tt-journal-draft-${tripId}` : null;
   useEffect(() => {
-    if (!draftKey) return;
-    let d: { content?: string; mood?: string } = {};
-    try {
-      const raw = localStorage.getItem(draftKey);
-      if (raw) d = JSON.parse(raw);
-    } catch {
-      /* битый черновик игнорируем */
-    }
-    setContent(d.content ?? "");
-    setMood(d.mood && isValidMood(d.mood) ? d.mood : "😊");
-    setAuthorFilter("all");
-    setMoodFilter(null);
-  }, [draftKey]);
-  useEffect(() => {
-    if (!draftKey) return;
-    try {
-      if (content.trim()) localStorage.setItem(draftKey, JSON.stringify({ content, mood }));
-      else localStorage.removeItem(draftKey);
-    } catch {
-      /* нет localStorage — не страшно */
-    }
-  }, [content, mood, draftKey]);
-
-  /* Промпт дня — случайный после монтирования (без SSR-рассинхрона) */
-  useEffect(() => {
-    setPlaceholder(`${PROMPTS[Math.floor(Math.random() * PROMPTS.length)].starter}…`);
-  }, []);
-
-  /* Дефолтный день — «сегодня», при отсутствии — последний */
-  useEffect(() => {
-    if (!trip?.days?.length) return;
-    if (dayId && trip.days.some((d) => d.id === dayId)) return;
-    const cur =
-      trip.days.find((d) => d.dayNumber === trip.currentDayNumber) ?? trip.days[trip.days.length - 1];
-    setDayId(cur?.id ?? "");
-  }, [trip, dayId]);
+    if (!currentUserId || !tripId || !trip) return;
+    if (content.trim()) writeDraft(draftKey, { content, mood, dayId });
+    else clearDraft(draftKey);
+  }, [content, mood, draftKey, dayId, trip, currentUserId, tripId]);
 
   /* Сброс авторегровай высоты после очистки */
   useEffect(() => {
@@ -221,6 +198,9 @@ export function Journal() {
     );
   }
 
+  if ((!trip && tripPaused) || (!entries && isPaused)) {
+    return <p role="status" className="mx-auto max-w-sm py-12 text-center text-sm text-muted-foreground">Для загрузки дневника нужен интернет. Данные появятся, когда связь восстановится.</p>;
+  }
   if (tripError) {
     return (
       <div className="py-16 text-center text-muted-foreground space-y-2">
@@ -255,7 +235,9 @@ export function Journal() {
     return <JournalSkeleton />;
   }
 
-  const isOwnerRole = trip.participants.find((p) => p.id === currentUserId)?.role === "owner";
+  const role = trip.participants.find((p) => p.id === currentUserId)?.role;
+  const isOwnerRole = role === "owner";
+  const canEdit = role === "member" || isOwnerRole;
   const totalDays = trip.days.length;
   const documentedPct = totalDays > 0 ? Math.min(100, Math.round((stats.documentedDays / totalDays) * 100)) : 0;
 
@@ -276,6 +258,7 @@ export function Journal() {
   };
 
   const submit = async () => {
+    if (!online || add.isPending) return;
     const trimmed = content.trim();
     if (!trimmed) {
       toast.error("Напишите что-нибудь");
@@ -296,8 +279,9 @@ export function Journal() {
     }
     const safeMood = mood && isValidMood(mood) ? mood : undefined;
     try {
-      await add.mutateAsync({ dayId: targetDay, content: trimmed, mood: safeMood, userId: currentUserId });
-      toast.success("Записано 📔");
+      await add.mutateAsync({ tripId, dayId: targetDay, content: trimmed, mood: safeMood, userId: currentUserId });
+      clearDraft(draftKey);
+      toast.success("Записано в дневник");
       setContent("");
       setMood("😊");
       setAuthorFilter("all");
@@ -319,40 +303,17 @@ export function Journal() {
   const sheetEntry = sheetId ? (entries ?? []).find((e) => e.id === sheetId) ?? null : null;
 
   return (
-    <div className="space-y-4 animate-fade-up pb-20">
-      {/* ── Hero: состояние дневника + пульс настроения ── */}
-      <section
-        className="rounded-3xl p-5 text-white shadow-xl relative overflow-hidden"
-        style={{ background: "linear-gradient(135deg, #8b5cf6 0%, #1c1917 100%)" }}
-      >
-        <div className="absolute -bottom-10 -right-6 size-36 rounded-full opacity-10 blur-2xl bg-white" aria-hidden="true" />
-        <div className="relative">
-          <div className="flex items-center gap-2 text-white/70 text-[11px] font-medium uppercase tracking-wide">
-            <BookOpen className="size-3.5" />
-            <span>Дневник</span>
-            <span className="ml-auto normal-case tracking-normal tabular-nums">
-              {stats.documentedDays}/{totalDays} {plural(totalDays, "день", "дня", "дней")}
-            </span>
-          </div>
-
-          <h1 className="text-xl sm:text-2xl font-bold leading-tight mt-1">
-            {stats.total === 0
-              ? "Первая страница ждёт"
-              : stats.today > 0
-                ? `${stats.today} ${plural(stats.today, "запись", "записи", "записей")} сегодня`
-                : "Хроника дней"}
-          </h1>
-          <p className="text-white/75 text-xs sm:text-sm mt-0.5">
-            {stats.total} {plural(stats.total, "запись", "записи", "записей")}
-            {authors.length > 1 && <span className="text-white/55"> · {authors.length} авторов</span>}
-            {stats.last && <span className="text-white/55"> · последняя {relTime(stats.last.createdAt)}</span>}
-          </p>
-
+    <div className="mx-auto max-w-3xl space-y-4 pb-20 [overflow-wrap:anywhere]">
+      <SectionCover scene="journal" label="Дневник поездки"
+        title={stats.total ? (stats.today ? `${stats.today} ${plural(stats.today, "запись", "записи", "записей")} сегодня` : "Воспоминания") : "Первая запись"}
+        caption={stats.total ? `Описано дней: ${stats.documentedDays} из ${totalDays}` :
+          canEdit ? "Запишите впечатления и выберите день. Запись увидят все участники." : "Здесь появятся записи участников поездки."}>
+        {stats.total > 0 && <div className="w-full">
           {/* Сколько поездки уже описано — scaleX, а не width: композитное
               свойство, не дёргает layout при анимации (как в hero маршрута) */}
           <div className="mt-3 h-1.5 rounded-full bg-white/20 overflow-hidden" aria-hidden="true">
             <motion.div
-              initial={{ scaleX: 0 }}
+              initial={false}
               animate={{ scaleX: documentedPct / 100 }}
               transition={{ duration: 0.8, ease: "easeOut" }}
               className="h-full w-full origin-left rounded-full bg-white"
@@ -362,10 +323,10 @@ export function Journal() {
           {/* Пульс настроения — тап по эмодзи фильтрует ленту */}
           {moodTimeline.length > 0 && (
             <div className="mt-3">
-              <div className="text-[10px] uppercase tracking-wide text-white/50 mb-1.5">
-                Пульс настроения · тап — фильтр
+              <div className="text-xs font-medium text-white/95 mb-1.5">
+                Выберите настроение для фильтра
               </div>
-              <div className="flex flex-wrap gap-1">
+              <div className="flex gap-1 overflow-x-auto pb-1">
                 {moodTimeline.slice(0, MAX_MOOD_TILES).map((e) => {
                   const active = moodFilter === e.mood;
                   return (
@@ -376,8 +337,8 @@ export function Journal() {
                       aria-pressed={active}
                       title={MOOD_META[e.mood as keyof typeof MOOD_META]?.label}
                       className={cn(
-                        "size-8 rounded-lg text-base grid place-items-center transition-all active:scale-90 focus-visible:ring-2 focus-visible:ring-white/60",
-                        active ? "bg-white text-stone-900 scale-110 shadow" : "bg-white/15 hover:bg-white/25"
+                        "size-11 shrink-0 rounded-xl text-lg grid place-items-center transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white",
+                        active ? "bg-white text-stone-900 shadow" : "bg-white/15 hover:bg-white/25"
                       )}
                     >
                       {e.mood}
@@ -385,22 +346,22 @@ export function Journal() {
                   );
                 })}
                 {moodTimeline.length > MAX_MOOD_TILES && (
-                  <span className="size-8 rounded-lg grid place-items-center text-[10px] text-white/60">
+                  <span className="size-11 shrink-0 rounded-xl grid place-items-center text-xs text-white">
                     +{moodTimeline.length - MAX_MOOD_TILES}
                   </span>
                 )}
               </div>
             </div>
           )}
-        </div>
-      </section>
+        </div>}
+      </SectionCover>
 
       {/* ── Композер ── */}
-      {hasDays ? (
+      {canEdit && (hasDays ? (
         <div className="rounded-2xl bg-card border border-border p-4 space-y-3 shadow-sm">
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <PenLine className="size-3.5" />
-            <span>Новая запись</span>
+            <span>{content.trim() ? "Черновик на этом устройстве" : "Новая запись"}</span>
             <span
               className={cn("ml-auto tabular-nums", content.length > 4500 && "text-destructive")}
             >
@@ -410,6 +371,8 @@ export function Journal() {
 
           <textarea
             ref={taRef}
+            aria-label="Текст записи"
+            disabled={add.isPending}
             value={content}
             onChange={(e) => {
               setContent(e.target.value);
@@ -440,11 +403,12 @@ export function Journal() {
           <MoodRail value={mood} onChange={(m) => setMood(m ?? "😊")} />
           <DayChips days={trip.days} value={dayId} onChange={setDayId} currentDayNumber={isTripOver(trip.settings.endDate) ? undefined : trip.currentDayNumber} />
 
+          {!online && <p role="status" className="text-sm text-muted-foreground">Нет сети. Можно продолжить писать и отправить запись после подключения.</p>}
           <button
             type="button"
             onClick={submit}
-            disabled={add.isPending || !content.trim()}
-            className="w-full min-h-12 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-500 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-md disabled:opacity-50 active:scale-[0.99] transition-all"
+            disabled={!online || add.isPending || !content.trim()}
+            className="w-full min-h-12 rounded-xl bg-primary text-primary-foreground text-sm font-semibold flex items-center justify-center gap-2 shadow-md disabled:opacity-50 active:scale-[0.99] transition-all"
           >
             {add.isPending ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
             Записать в дневник
@@ -465,7 +429,7 @@ export function Journal() {
             <MapPin className="size-3.5" /> Перейти в Маршрут
           </button>
         </div>
-      )}
+      ))}
 
       {/* ── Фильтры: активное настроение + авторы ── */}
       {(moodFilter || authors.length > 1) && (
@@ -528,26 +492,9 @@ export function Journal() {
 
       {/* ── Лента: главы по дням ── */}
       {grouped.length === 0 ? (
-        hasDays &&
-        (stats.total === 0 || moodFilter || authorFilter !== "all" ? (
-          <div className="rounded-2xl border-2 border-dashed border-border py-12 px-4 text-center">
-            <BookOpen className="size-10 mx-auto text-muted-foreground/80 mb-3" />
-            {stats.total === 0 ? (
-              <>
-                <p className="text-sm font-semibold">Дневник пуст</p>
-                <p className="text-xs text-muted-foreground mt-1 mb-4">
-                  Одна строчка в день — и поездка останется книгой, а не списком фотографий
-                </p>
-                <button
-                  type="button"
-                  onClick={() => taRef.current?.focus()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-primary text-primary-foreground px-4 min-h-11 text-xs font-medium active:scale-95 transition-transform"
-                >
-                  <PenLine className="size-3.5" /> Написать первую запись
-                </button>
-              </>
-            ) : (
-              <>
+        hasDays && stats.total > 0 &&
+        (moodFilter || authorFilter !== "all" ? (
+          <div className="rounded-2xl border border-dashed border-border py-8 px-4 text-center">
                 <p className="text-sm font-semibold">Под фильтр ничего не попало</p>
                 <button
                   type="button"
@@ -559,8 +506,6 @@ export function Journal() {
                 >
                   Сбросить фильтры
                 </button>
-              </>
-            )}
           </div>
         ) : null)
       ) : (
@@ -600,7 +545,7 @@ export function Journal() {
           <EntrySheet
             entry={sheetEntry}
             trip={trip}
-            canModify={sheetEntry.userId === currentUserId || isOwnerRole}
+            canModify={online && canEdit && (sheetEntry.userId === currentUserId || isOwnerRole)}
             editMutation={editEntry}
             delMutation={del}
             onClose={() => setSheetId(null)}
@@ -616,6 +561,7 @@ export function Journal() {
                     restoringRef.current = true;
                     void add
                       .mutateAsync({
+                        tripId,
                         dayId: snap.dayId,
                         content: snap.content,
                         mood: snap.mood ?? undefined,
@@ -705,8 +651,21 @@ function DayChips({
   onChange: (id: string) => void;
   currentDayNumber?: number;
 }) {
+  const railRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    const picked = rail?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    if (!rail || !picked) return;
+    const box = rail.getBoundingClientRect();
+    const chip = picked.getBoundingClientRect();
+    if (chip.left < box.left || chip.right > box.right) {
+      // Перемещаем только ряд дней, не прокручивая дневник и родительскую панель.
+      rail.scrollLeft += chip.left - box.left - (box.width - chip.width) / 2;
+    }
+  }, [value, days.length]);
+
   return (
-    <div className="chip-rail no-scrollbar -mx-1 px-1">
+    <div ref={railRef} className="chip-rail no-scrollbar -mx-1 px-1">
       {days.map((d) => {
         const isToday = currentDayNumber != null && d.dayNumber === currentDayNumber;
         const active = value === d.id;

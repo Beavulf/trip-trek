@@ -191,7 +191,7 @@ export function PhotoForm({ onDone }: PhotoFormProps) {
         new Promise<null>((r) => setTimeout(() => r(null), 2000)),
       ]);
     }
-    queue.addPrepared({
+    const queued = queue.addPrepared({
       userId,
       tripId,
       dayId,
@@ -200,11 +200,12 @@ export function PhotoForm({ onDone }: PhotoFormProps) {
       caption,
       address: coords && geoAddress ? geoAddress : null,
     });
-    toast.success(
-      typeof navigator !== "undefined" && navigator.onLine === false
-        ? "Фото сохранено — отправим, когда появится сеть"
-        : "Фото добавлено 📸" + (coords ? " с геолокацией" : "")
-    );
+    if (!queued) {
+      setProcessing(false);
+      toast.error("Сменился аккаунт. Выберите фото заново.");
+      return;
+    }
+    toast.info("Фото в очереди", { id: "upload-result" });
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
     previewUrlRef.current = null;
     setPrepared(null);
@@ -234,7 +235,7 @@ export function PhotoForm({ onDone }: PhotoFormProps) {
   }
 
   return (
-    <div className="space-y-3">
+    <div className="flex grow flex-col gap-3">
       <input
         ref={cameraRef}
         type="file"
@@ -261,7 +262,8 @@ export function PhotoForm({ onDone }: PhotoFormProps) {
           if (list.length === 1 && !stagedBatchId) void onFile(list[0]);
           else if (userId && tripId) {
             // Пачка (или дописывание в уже начатый выбор): подготовка стартует сразу, в фоне
-            getUploadQueue().stage({ userId, tripId, files: list, batchId: stagedBatchId ?? undefined });
+            const queued = getUploadQueue().stage({ userId, tripId, files: list, batchId: stagedBatchId ?? undefined });
+            if (!queued) toast.error("Сменился аккаунт. Выберите фото заново.");
           }
         }}
       />

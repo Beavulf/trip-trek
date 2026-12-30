@@ -13,6 +13,8 @@ import {
   History,
   Trash2,
   PenLine,
+  Camera,
+  BookOpen,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
@@ -20,6 +22,9 @@ import { toast } from "sonner";
 import { cn, plural } from "@/lib/utils";
 import { currencySymbol } from "@/lib/currencies";
 import { MobileBottomSheet } from "./mobile-bottom-sheet";
+import { useAuth } from "@/hooks/use-auth";
+import { useIsOnline } from "@/hooks/use-is-online";
+import { SectionCover } from "./section-cover";
 import { AiKeyCard } from "./ai-key-help";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAiStatus } from "@/hooks/trip/use-ai-status";
@@ -152,31 +157,32 @@ export function AISummary() {
 }
 
 function AISummaryInner({ tripId }: { tripId: string }) {
-  const { data: trip, error: tripError, isLoading, refetch } = useTrip();
+  const { data: trip, error: tripError, isLoading, isPaused, refetch } = useTrip();
+  const { data: session } = useAuth();
+  const online = useIsOnline();
+  const userId = session?.user?.id;
+  const historyId = `${userId}:${tripId}`;
+  const role = trip?.participants.find((p) => p.id === userId)?.role;
   const { setTripSwitcherOpen } = useTripStore();
   const ai = useAISummary();
   const aiStatus = useAiStatus();
   const reduced = useReducedMotion();
 
-  const [format, setFormat] = useState<AISummaryType | null>(null);
-  const [style, setStyle] = useState<StoryStyle>("warm");
-  const [dayNum, setDayNum] = useState<number | null>(null);
+  const [chosenFormat, setFormat] = useState<AISummaryType | null>(null);
+  const [style, setStyle] = useState<StoryStyle>(() => {
+    try {
+      const saved = localStorage.getItem(`ai-style:${tripId}`);
+      return STYLES.find((style) => style.key === saved)?.key ?? "warm";
+    } catch {
+      return "warm";
+    }
+  });
+  const [selectedDay, setDayNum] = useState<number | null>(null);
   const [result, setResult] = useState<HistoryItem | null>(null);
   const [copied, setCopied] = useState(false);
   const [lineIdx, setLineIdx] = useState(0);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [history, setHistory] = useState<HistoryItem[]>(() => userId && tripId ? loadHistory(historyId) : []);
   const [historyOpen, setHistoryOpen] = useState(false);
-
-  // Стиль и история — из localStorage (гидрация начинается с дефолтов, потом синк)
-  useEffect(() => {
-    setHistory(loadHistory(tripId));
-    try {
-      const saved = localStorage.getItem(`ai-style:${tripId}`);
-      if (saved && STYLES.some((s) => s.key === saved)) setStyle(saved as StoryStyle);
-    } catch {
-      /* noop */
-    }
-  }, [tripId]);
 
   const saveStyle = (s: StoryStyle) => {
     setStyle(s);
@@ -207,13 +213,13 @@ function AISummaryInner({ tripId }: { tripId: string }) {
     return "day";
   }, [trip, dayOffset]);
 
-  // При выборе «День» — подставляем текущий день
-  useEffect(() => {
-    if (format === "day" && dayNum === null && trip) {
-      const cur = Math.min(Math.max(trip.currentDayNumber, 1), Math.max(trip.settings.totalDays, 1));
-      setDayNum(days.some((d) => d.dayNumber === cur) ? cur : (days[0]?.dayNumber ?? null));
-    }
-  }, [format, dayNum, trip, days]);
+  const format = chosenFormat ?? suggested;
+  const canWrite = online && (role === "member" || role === "owner") && !aiStatus.data?.blocked;
+
+  // При удалении выбранного дня сразу возвращаемся к доступному дню.
+  const dayNum = days.find((d) => d.dayNumber === selectedDay)?.dayNumber
+    ?? days.find((d) => d.dayNumber === trip?.currentDayNumber)?.dayNumber
+    ?? days[0]?.dayNumber ?? null;
 
   // Ротация строк-статусов во время генерации
   useEffect(() => {
@@ -225,7 +231,7 @@ function AISummaryInner({ tripId }: { tripId: string }) {
   const addHistory = (item: HistoryItem) => {
     setHistory((prev) => {
       const next = [{ ...item, content: item.content.slice(0, 12000) }, ...prev].slice(0, HISTORY_CAP);
-      persistHistory(tripId, next);
+      persistHistory(historyId, next);
       return next;
     });
   };
@@ -233,19 +239,16 @@ function AISummaryInner({ tripId }: { tripId: string }) {
   const removeFromHistory = (id: string) => {
     setHistory((prev) => {
       const next = prev.filter((h) => h.id !== id);
-      persistHistory(tripId, next);
+      persistHistory(historyId, next);
       return next;
     });
   };
 
   const write = async (forceFormat?: AISummaryType) => {
+    if (!canWrite || ai.isPending) return;
     const type = forceFormat ?? format;
     if (!tripId || !trip) {
       toast.error("Не выбрана поездка");
-      return;
-    }
-    if (!type) {
-      toast("Выберите, что рассказать");
       return;
     }
     if (type === "day" && dayNum === null) {
@@ -331,7 +334,7 @@ function AISummaryInner({ tripId }: { tripId: string }) {
 
   if (!tripId) {
     return (
-      <div className="space-y-4 animate-fade-up pb-20">
+      <div className="mx-auto max-w-3xl space-y-4 pb-20 [overflow-wrap:anywhere]">
         <Hero />
         <div className="rounded-2xl border-2 border-dashed border-border py-12 text-center space-y-2">
           <div className="text-4xl">🧳</div>
@@ -351,9 +354,9 @@ function AISummaryInner({ tripId }: { tripId: string }) {
     );
   }
 
-  if (tripError) {
+  if (tripError || (!trip && isPaused)) {
     return (
-      <div className="space-y-4 animate-fade-up pb-20">
+      <div className="mx-auto max-w-3xl space-y-4 pb-20 [overflow-wrap:anywhere]">
         <Hero />
         <div className="rounded-2xl border-2 border-dashed border-border py-12 text-center space-y-2">
           <div className="text-4xl">🤔</div>
@@ -374,7 +377,7 @@ function AISummaryInner({ tripId }: { tripId: string }) {
     // Скелет той же раскладки, что и страница (герой + студия + строка истории):
     // вкладка держит высоту, и контент встаёт на место без прыжка
     return (
-      <div className="space-y-4 animate-fade-up pb-20" aria-busy="true" aria-label="Загрузка рассказчика">
+      <div className="mx-auto max-w-3xl space-y-4 pb-20 [overflow-wrap:anywhere]" aria-busy="true" aria-label="Загрузка рассказчика">
         <span className="sr-only">Загружаем рассказчика…</span>
         <Skeleton className="h-52 rounded-3xl motion-reduce:animate-none" />
         <Skeleton className="h-72 rounded-3xl motion-reduce:animate-none" />
@@ -388,16 +391,16 @@ function AISummaryInner({ tripId }: { tripId: string }) {
   const dayLabel =
     dayOffset <= 0
       ? dayOffset === 0
-        ? "старт сегодня"
+        ? "старт завтра"
         : `старт через ${1 - dayOffset} ${plural(1 - dayOffset, "день", "дня", "дней")}`
       : dayOffset > totalDays
         ? "поездка завершена"
         : `день ${dayOffset} из ${totalDays}`;
 
-  const ctaDisabled = ai.isPending || (format === "day" && dayNum === null);
+  const ctaDisabled = !canWrite || ai.isPending || (format === "day" && dayNum === null);
 
   return (
-    <div className="space-y-4 animate-fade-up pb-20">
+    <div className="mx-auto max-w-3xl space-y-4 pb-20 [overflow-wrap:anywhere]">
       <Hero
         tripTitle={trip.settings.title}
         stats={{
@@ -408,12 +411,16 @@ function AISummaryInner({ tripId }: { tripId: string }) {
         }}
       />
 
-      {/* Ключа нет — объясняем, что это и где взять, до того как человек нажмёт «написать» и получит черновик.
+      {/* Ключа нет — объясняем, как подключить и что будет без ключа.
           Блок показываем только когда статус загрузился: при ошибке запроса ничего не утверждаем */}
-      {aiStatus.data && !aiStatus.data.available && !aiStatus.data.blocked && <AiKeyCard />}
+      {canWrite && (aiStatus.isLoading ? <Skeleton className="h-36 rounded-3xl" /> : aiStatus.data && !aiStatus.data.available && <AiKeyCard />)}
 
-      {/* ── Студия рассказа ── */}
-      <div className="rounded-3xl bg-card border border-border p-4 space-y-4">
+      {!canWrite && <p role="status" className="rounded-2xl bg-muted p-4 text-sm">
+        {!online ? "Для создания рассказа нужен интернет." : role === "viewer"
+          ? "У вас доступ для чтения. Составить рассказ могут участники с правом редактирования."
+          : "Создание рассказов сейчас недоступно."}
+      </p>}
+      {canWrite && <div className="rounded-3xl bg-card border border-border p-4 space-y-4">
         <div>
           <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground mb-2">
             Что рассказать
@@ -444,9 +451,7 @@ function AISummaryInner({ tripId }: { tripId: string }) {
             })}
           </div>
           <p className="text-xs text-muted-foreground mt-2 px-1 min-h-8">
-            {format
-              ? FORMATS.find((f) => f.key === format)?.desc
-              : `Нажали ✨ — будет итог поездки, 📅 — один день, 💡 — советы. Рекомендуем сейчас: ${formatMeta(suggested).label.toLowerCase()}`}
+            {formatMeta(format).desc}
           </p>
         </div>
 
@@ -467,7 +472,7 @@ function AISummaryInner({ tripId }: { tripId: string }) {
                   className={cn(
                     "shrink-0 snap-start min-h-11 px-3.5 rounded-full border text-sm whitespace-nowrap transition-all flex items-center gap-1.5",
                     active
-                      ? "border-transparent bg-gradient-to-r from-violet-600 via-fuchsia-500 to-orange-500 text-white font-semibold shadow-md shadow-fuchsia-500/20"
+                      ? "border-transparent bg-primary text-primary-foreground font-semibold"
                       : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground"
                   )}
                 >
@@ -539,7 +544,7 @@ function AISummaryInner({ tripId }: { tripId: string }) {
           type="button"
           onClick={() => write()}
           disabled={ctaDisabled}
-          className="w-full min-h-12 rounded-2xl bg-gradient-to-r from-violet-600 via-fuchsia-500 to-orange-500 text-white font-semibold text-sm shadow-lg shadow-fuchsia-500/20 flex items-center justify-center gap-2 transition-transform active:scale-[0.98] disabled:opacity-60 disabled:active:scale-100"
+          className="w-full min-h-12 rounded-2xl bg-primary text-primary-foreground font-semibold text-sm flex items-center justify-center gap-2 transition-transform active:scale-[0.98] disabled:opacity-60 disabled:active:scale-100"
         >
           {ai.isPending ? (
             <>
@@ -547,11 +552,11 @@ function AISummaryInner({ tripId }: { tripId: string }) {
             </>
           ) : (
             <>
-              <PenLine className="size-4" /> Написать историю
+              <PenLine className="size-4" /> {aiStatus.data?.available === false ? "Собрать черновик" : "Написать историю"}
             </>
           )}
         </button>
-      </div>
+      </div>}
 
       {/* ── Генерация: строки писателя + скелет ── */}
       <AnimatePresence>
@@ -664,7 +669,7 @@ function AISummaryInner({ tripId }: { tripId: string }) {
                 <button
                   type="button"
                   onClick={() => write(result.type)}
-                  disabled={ai.isPending}
+                  disabled={ai.isPending || !canWrite}
                   aria-label="Написать заново"
                   title="Написать заново в этом же стиле"
                   className="size-11 rounded-xl border border-border bg-card grid place-items-center text-muted-foreground hover:text-foreground hover:border-primary/40 transition-colors disabled:opacity-50"
@@ -693,39 +698,10 @@ function AISummaryInner({ tripId }: { tripId: string }) {
             <button
               type="button"
               onClick={() => write(format)}
-              disabled={ai.isPending}
+              disabled={ai.isPending || !canWrite}
               className="mt-2 inline-flex items-center gap-1.5 text-xs px-3 py-2 min-h-11 rounded-lg bg-primary text-primary-foreground"
             >
               <RefreshCw className="size-3.5" /> Повторить
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* ── Пустой экран ── */}
-      {!result && !ai.isPending && !ai.isError && (
-        <div className="rounded-2xl border-2 border-dashed border-border py-10 px-6 text-center">
-          <motion.div
-            animate={reduced ? undefined : { y: [0, -8, 0] }}
-            transition={{ duration: 3, repeat: Infinity, ease: "easeInOut" }}
-            className="text-5xl mb-3"
-          >
-            🪄
-          </motion.div>
-          <p className="text-sm font-medium">
-            Выберите формат и стиль — и нажмите «Написать историю»
-          </p>
-          <p className="text-xs text-muted-foreground mt-1.5 max-w-xs mx-auto leading-relaxed">
-            Соберём текст по вашим дням, местам, дневнику и тратам. Одинаковые данные — шесть
-            разных голосов.
-          </p>
-          {format !== suggested && (
-            <button
-              type="button"
-              onClick={() => setFormat(suggested)}
-              className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-primary/40 bg-primary/5 text-primary px-4 text-xs font-medium"
-            >
-              {formatMeta(suggested).emoji} Подойдёт «{formatMeta(suggested).label}» →
             </button>
           )}
         </div>
@@ -831,49 +807,22 @@ function Hero({
   tripTitle?: string;
   stats?: { day: string; places: string; photos: number; journals: number };
 }) {
-  const reduced = useReducedMotion();
   return (
-    <div className="relative rounded-3xl p-5 bg-gradient-to-br from-violet-600 via-fuchsia-500 to-orange-500 text-white shadow-xl overflow-hidden">
-      <div
-        aria-hidden
-        className="absolute -bottom-8 -right-4 text-[120px] opacity-15 select-none leading-none"
-      >
-        ✨
-      </div>
-      {!reduced && (
-        <motion.div
-          aria-hidden
-          animate={{ y: [0, -10, 0], opacity: [0.25, 0.5, 0.25] }}
-          transition={{ duration: 5, repeat: Infinity, ease: "easeInOut" }}
-          className="absolute top-6 right-10 text-2xl select-none"
-        >
-          ✦
-        </motion.div>
-      )}
-      <div className="relative">
-        <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-white/70 mb-1.5">
-          AI-итоги{tripTitle ? ` · ${tripTitle}` : ""}
-        </div>
-        <h1 className="text-2xl font-bold">Магия воспоминаний</h1>
-        <p className="text-white/80 text-sm mt-1 max-w-[28ch]">
-          Из ваших мест, дневника и трат — готовая история, которую не стыдно переслать
-        </p>
-        {stats && (
-          <div className="flex flex-wrap gap-1.5 mt-3">
-            <StatChip>{stats.day}</StatChip>
-            <StatChip>{stats.places}</StatChip>
-            <StatChip>📷 {stats.photos}</StatChip>
-            <StatChip>📔 {stats.journals}</StatChip>
-          </div>
-        )}
-      </div>
-    </div>
+    <SectionCover scene="story" label={tripTitle ? `ИИ-помощник · ${tripTitle}` : "ИИ-помощник"}
+      title="Рассказ о поездке" caption="Соберите историю дня или всей поездки из мест, записей и расходов.">
+      {stats && <>
+        <StatChip>{stats.day}</StatChip>
+        <StatChip>{stats.places}</StatChip>
+        <StatChip><Camera className="size-3.5" aria-hidden /><span className="sr-only">Фото</span>{stats.photos}</StatChip>
+        <StatChip><BookOpen className="size-3.5" aria-hidden /><span className="sr-only">Записи</span>{stats.journals}</StatChip>
+      </>}
+    </SectionCover>
   );
 }
 
 function StatChip({ children }: { children: React.ReactNode }) {
   return (
-    <span className="rounded-full bg-white/15 backdrop-blur px-2.5 py-1 text-[11px] font-medium whitespace-nowrap">
+    <span className="inline-flex items-center gap-1 rounded-lg bg-black/20 px-1.5 py-1 text-xs font-medium whitespace-nowrap sm:px-2.5">
       {children}
     </span>
   );

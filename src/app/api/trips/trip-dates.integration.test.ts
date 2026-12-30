@@ -49,6 +49,26 @@ describe.skipIf(!URL_ENV)("даты поездки и пояс пользова�
     await db?.$disconnect();
   });
 
+  it("форма с нуля сохраняет нулевой бюджет и создаёт календарь только по явному выбору", async () => {
+    const limits = await import("../limits/route");
+    const fields = { title: "Япония", startDate: "2028-02-28", totalDays: 3, totalBudget: 0 };
+    for (const createDays of [undefined, false, true]) {
+      const res = await limits.POST(req("/limits", "POST", { ...fields, createDays }));
+      expect(res.status).toBe(200);
+      const { id } = await res.json();
+      const trip = await db.trip.findUniqueOrThrow({ where: { id }, include: { days: { orderBy: { dayNumber: "asc" } } } });
+      expect(trip.totalBudget).toBe(0);
+      expect(trip.creationSource).toBe("blank");
+      expect(trip.days.map((d) => d.date.toISOString().slice(0, 10))).toEqual(createDays ? ["2028-02-28", "2028-02-29", "2028-03-01"] : []);
+      if (createDays) expect(trip.endDate?.toISOString()).toBe("2028-03-01T23:59:59.999Z");
+    }
+    for (const bad of [{ startDate: "2027-02-29" }, { totalDays: 61 }, { totalDays: 0 }, { totalBudget: -10 }]) {
+      expect((await limits.POST(req("/limits", "POST", { ...fields, ...bad }))).status).toBe(400);
+    }
+    const custom = await tripsRoute.POST(req("/trips", "POST", fields));
+    expect((await custom.json()).totalBudget).toBe(0);
+  });
+
   it("поездка из шаблона заканчивается в свой последний день", async () => {
     const res = await templateRoute.POST(req("/trips/from-template", "POST", { templateId: "japan-tokyo", startDate: "2026-10-08" }));
     expect(res.status).toBe(200);

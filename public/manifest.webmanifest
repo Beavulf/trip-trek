@@ -2,11 +2,13 @@
   "name": "TripTrek — планировщик групповых путешествий",
   "short_name": "TripTrek",
   "description": "Маршрут, бюджет, фото, дневник и разговорник для совместной поездки в любую страну",
+  "id": "/",
+  "scope": "/",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#1c1917",
   "theme_color": "#f97316",
-  "orientation": "portrait",
+  "orientation": "any",
   "lang": "ru",
   "categories": [
     "travel",
@@ -39,6 +41,18 @@
     }
   ],
   "shortcuts": [
+    {
+      "name": "Маршрут поездки",
+      "short_name": "Маршрут",
+      "url": "/?tab=itinerary",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "В дорогу и справка",
+      "short_name": "В дорогу",
+      "url": "/?tab=info",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
     {
       "name": "Новая трата — Сочтёмся",
       "short_name": "Новая трата",

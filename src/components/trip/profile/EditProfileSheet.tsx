@@ -52,6 +52,7 @@ export function EditProfileSheet({
   const [color, setColor] = useState(profile.color);
   // Реквизиты для возврата долгов — отдельная опциональная строка
   const [paymentDetails, setPaymentDetails] = useState(profile.paymentDetails ?? "");
+  const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   // Показываем ошибку имени только после попытки сохранить или ухода из поля: пустое поле в момент
   // открытия (или пока человек стирает старое имя, чтобы набрать новое) не должно сразу краснеть
@@ -69,6 +70,7 @@ export function EditProfileSheet({
       setColor(profile.color);
       setPaymentDetails(profile.paymentDetails ?? "");
       setNameTouched(false);
+      setSaveError("");
     }
     wasOpen.current = open;
   }, [open, profile]);
@@ -88,6 +90,7 @@ export function EditProfileSheet({
       return;
     }
     if (!dirty) return;
+    setSaveError("");
     setSaving(true);
     try {
       const r = await fetch("/api/user", {
@@ -102,11 +105,11 @@ export function EditProfileSheet({
       toast.success("Профиль обновлён ✨");
       qc.invalidateQueries({ queryKey: ["user-profile"] });
       qc.invalidateQueries({ queryKey: ["trip"] });
+      qc.invalidateQueries({ queryKey: ["auth-session"] });
       onOpenChange(false);
     } catch (e) {
-      toast.error("Не удалось сохранить", {
-        description: e instanceof Error && e.message ? e.message : "Проверьте соединение и попробуйте ещё раз",
-      });
+      setSaveError(e instanceof Error && e.message && !(e instanceof TypeError)
+        ? e.message : "Не удалось сохранить. Проверьте соединение и попробуйте ещё раз.");
     } finally {
       setSaving(false);
     }
@@ -115,10 +118,11 @@ export function EditProfileSheet({
   return (
     <MobileBottomSheet
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(value) => { if (!saving) onOpenChange(value); }}
       title="Редактировать профиль"
       titleIcon={<Pencil className="size-4 text-primary" />}
     >
+      <fieldset disabled={saving} className="min-w-0">
       {/* Аватар + имя */}
       <div className="flex items-start gap-4">
         <div className="relative shrink-0">
@@ -270,17 +274,18 @@ export function EditProfileSheet({
           maxLength={PAYMENT_MAX}
           rows={2}
           aria-describedby="profile-payment-hint"
-          placeholder="Номер карты / телефона — увидят участники твоих поездок при расчёте"
+          placeholder="Например, телефон для перевода"
           className="input-mobile mt-1.5 w-full rounded-xl border border-border bg-background px-3 py-2.5 outline-none transition-[border-color,box-shadow] duration-150 focus:border-primary focus:ring-2 focus:ring-primary/25 resize-none"
         />
         <p id="profile-payment-hint" className="mt-1.5 text-[11px] text-muted-foreground leading-snug text-pretty">
-          Показывается только соучастникам поездки — в экране «Расчёт между друзьями»,
-          чтобы не кидать карту в общий чат
+          Участники ваших поездок увидят эти данные при расчёте долгов. Поле можно оставить пустым.
         </p>
       </div>
 
-      {/* Действия */}
-      <div className="mt-6 flex gap-2 pb-1">
+      </fieldset>
+      <div className="sticky bottom-0 z-10 mt-4 bg-card pt-2 pb-3">
+        {saveError && <p role="alert" className="mb-2 text-sm text-destructive">{saveError}</p>}
+      <div className="flex gap-2">
         <button
           type="button"
           onClick={save}
@@ -298,6 +303,7 @@ export function EditProfileSheet({
         >
           Отмена
         </button>
+      </div>
       </div>
     </MobileBottomSheet>
   );

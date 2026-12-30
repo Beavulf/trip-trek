@@ -4,7 +4,7 @@
 // (место, друг, трата, фото) и каждый ведёт кнопкой прямо к действию. Зрителю не показывается.
 
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Check, PartyPopper } from "lucide-react";
+import { ArrowRight, Check, ChevronDown } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useOnboarding } from "@/hooks/use-onboarding";
 import { useTourActions } from "@/hooks/use-tour-actions";
@@ -51,75 +51,55 @@ export function FirstSteps({ trip, canInvite }: { trip: TripSummary; canInvite: 
   const { done, total, complete } = checklistProgress(items);
 
   return (
-    <section aria-label="Первые шаги" className="rounded-3xl border border-border bg-card p-4 shadow-sm">
-      <div className="flex items-start gap-3">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-bold">{complete ? "Основы освоены" : "Первые шаги"}</h2>
-          <p className="text-xs text-muted-foreground">
-            {complete ? "Теперь поездка работает на вас." : "Сделайте по кнопке — пункты отметятся сами."}
-          </p>
-        </div>
-        <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-bold tabular-nums text-primary">
-          {done} из {total}
+    <details className="group rounded-2xl border bg-card px-4">
+      <summary className="flex min-h-16 cursor-pointer list-none items-center gap-3 py-3 [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0 flex-1 text-sm font-semibold">
+          {complete ? "Основы освоены" : "Первые шаги"}
+          <span className="mt-1.5 block h-1 overflow-hidden rounded-full bg-muted">
+            <span className="block h-full rounded-full bg-primary motion-safe:transition-[width]" style={{ width: (done / total) * 100 + "%" }} />
+          </span>
         </span>
-      </div>
-      <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuenow={done} aria-valuemin={0} aria-valuemax={total}>
-        <div className="h-full rounded-full bg-primary transition-all duration-500" style={{ width: `${(done / total) * 100}%` }} />
-      </div>
-
-      <ul className="mt-2">
-        {items.map((it) => (
-          <li key={it.id} className="flex items-center gap-3 py-2">
-            <span
-              className={cn(
-                "grid size-6 shrink-0 place-items-center rounded-full border-2 transition-colors",
-                it.done ? "border-emerald-500 bg-emerald-500 text-white" : "border-muted-foreground/30"
+        <span className="text-xs tabular-nums text-muted-foreground">{done} из {total}</span>
+        <ChevronDown className="size-4 text-muted-foreground motion-safe:transition-transform group-open:rotate-180" aria-hidden />
+      </summary>
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        {complete ? "Все основные действия выполнены." : "Выберите действие. Мы отметим его, когда вы закончите."}
+      </p>
+      <ul className="my-2 space-y-0.5">
+        {items.map((item) => {
+          const content = (
+            <>
+              <span className={cn("grid size-5 shrink-0 place-items-center rounded-full border",
+                item.done ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "border-muted-foreground/30")}>
+                {item.done && <><Check className="size-3.5" strokeWidth={3} /><span className="sr-only">Готово</span></>}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-medium">{item.title}{item.optional && <span className="ml-1 text-xs text-muted-foreground">по желанию</span>}</span>
+                {!item.done && <span className="block text-xs leading-relaxed text-muted-foreground">{item.hint}</span>}
+              </span>
+            </>
+          );
+          const action = item.action;
+          return (
+            <li key={item.id}>
+              {!item.done && action ? (
+                <button type="button" onClick={() => run(action)} className="flex min-h-11 w-full items-center gap-3 rounded-lg py-2 text-left hover:bg-accent">
+                  {content}
+                  <ArrowRight className="size-4 shrink-0 text-primary" aria-hidden />
+                </button>
+              ) : (
+                <span className="flex items-center gap-3 py-1.5 text-muted-foreground">{content}</span>
               )}
-              aria-hidden
-            >
-              {it.done && <Check className="size-3.5" strokeWidth={3} />}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className={cn("text-sm font-medium", it.done && "text-muted-foreground line-through decoration-muted-foreground/40")}>
-                {it.title}
-                {it.optional && <span className="ml-1.5 text-[10px] font-normal text-muted-foreground">по желанию</span>}
-              </div>
-              {!it.done && <div className="text-xs text-muted-foreground">{it.hint}</div>}
-            </div>
-            {!it.done && it.action && (
-              <button
-                type="button"
-                onClick={() => run(it.action!)}
-                aria-label={`${it.title}: перейти`}
-                className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary transition-transform active:scale-90"
-              >
-                <ArrowRight className="size-4" />
-              </button>
-            )}
-          </li>
-        ))}
+            </li>
+          );
+        })}
       </ul>
-
-      <div className="mt-1 flex items-center justify-between border-t border-border pt-2.5">
-        <button
-          type="button"
-          onClick={() => setCenterOpen(true)}
-          className="min-h-9 rounded-lg px-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-        >
-          Все обучения
-        </button>
-        <button
-          type="button"
-          onClick={() => void commit({ checklistHidden: true })}
-          className={cn(
-            "inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition-colors",
-            complete ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
-          )}
-        >
-          {complete && <PartyPopper className="size-3.5" aria-hidden />}
+      <div className="flex flex-wrap items-center justify-between border-t py-1 text-xs font-medium">
+        <button type="button" onClick={() => setCenterOpen(true)} className="min-h-11 px-1 text-primary hover:underline">Все обучения</button>
+        <button type="button" onClick={() => void commit({ checklistHidden: true })} className="min-h-11 px-1 text-muted-foreground hover:text-foreground">
           {complete ? "Готово" : "Скрыть список"}
         </button>
       </div>
-    </section>
+    </details>
   );
 }

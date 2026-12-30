@@ -41,22 +41,21 @@ export async function GET(req: NextRequest) {
   const messages = await db.boardMessage.findMany({
     take: 1000,
     where: { tripId },
-    orderBy: { createdAt: "asc" },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     include: MSG_INCLUDE,
   });
   return NextResponse.json(
-    messages.map((m) => ({ ...m, reactions: parseReactions(m.reactions) }))
+    messages.reverse().map((m) => ({ ...m, reactions: parseReactions(m.reactions) }))
   );
 }
 
 // POST /api/board — новое сообщение (content, tripId, replyToId?)
 export async function POST(req: NextRequest) {
-  const body = await req.json();
-  const { content, tripId, replyToId } = body;
+  const body = await req.json().catch(() => null);
+  const { content, tripId, replyToId } = body ?? {};
+  if (typeof tripId !== "string" || !tripId) return NextResponse.json({ error: "tripId required" }, { status: 400 });
   const { user, response } = await requireTripEditor(req, tripId);
   if (response) return response;
-
-  if (!tripId) return NextResponse.json({ error: "tripId required" }, { status: 400 });
 
   const trimmed = typeof content === "string" ? content.trim() : "";
   if (!trimmed) {
@@ -95,9 +94,9 @@ export async function POST(req: NextRequest) {
 //   { id, content }           → редактировать (только автор)
 //   { id, reaction: "👍" }    → переключить свою реакцию (любой участник)
 export async function PATCH(req: NextRequest) {
-  const body = await req.json();
-  const { id, pinned, content, reaction } = body;
-  if (!id) return NextResponse.json({ error: "id required" }, { status: 400 });
+  const body = await req.json().catch(() => null);
+  const { id, pinned, content, reaction } = body ?? {};
+  if (typeof id !== "string" || !id) return NextResponse.json({ error: "id required" }, { status: 400 });
 
   const existing = await db.boardMessage.findUnique({
     where: { id },
@@ -109,6 +108,7 @@ export async function PATCH(req: NextRequest) {
 
   // 1) Pin
   if (pinned !== undefined) {
+    if (typeof pinned !== "boolean") return NextResponse.json({ error: "Некорректное закрепление" }, { status: 400 });
     const msg = await db.boardMessage.update({ where: { id }, data: { pinned: !!pinned } });
     await publish(existing.tripId, "board:pinned", { messageId: id, pinned: !!pinned });
     return NextResponse.json(msg);
@@ -135,23 +135,25 @@ export async function PATCH(req: NextRequest) {
 
   // 3) Реакция — любой участник, тогл
   if (typeof reaction === "string" && reaction) {
-    const emoji = reaction.slice(0, 8); // защита от мусора
-    const current = parseReactions(
-      (await db.boardMessage.findUnique({ where: { id }, select: { reactions: true } }))?.reactions
-    );
-    const set = new Set(current[emoji] || []);
-    if (set.has(user!.id)) set.delete(user!.id);
-    else set.add(user!.id);
-    const next = { ...current };
-    if (set.size > 0) next[emoji] = [...set];
-    else delete next[emoji];
-
-    const msg = await db.boardMessage.update({
-      where: { id },
-      data: { reactions: JSON.stringify(next) },
+    const emoji = reaction.slice(0, 8);
+    const msg = await db.$transaction(async (tx) => {
+      // Строка одна, а ставить реакции могут одновременно несколько человек.
+      const [row] = await tx.$queryRaw<{ reactions: string | null }[]>`
+        SELECT "reactions" FROM "BoardMessage" WHERE "id" = ${id} FOR UPDATE
+      `;
+      if (!row) return null;
+      const next = parseReactions(row.reactions);
+      const set = new Set(Array.isArray(next[emoji]) ? next[emoji] : []);
+      if (set.has(user.id)) set.delete(user.id);
+      else set.add(user.id);
+      if (set.size > 0) next[emoji] = [...set];
+      else delete next[emoji];
+      const updated = await tx.boardMessage.update({ where: { id }, data: { reactions: JSON.stringify(next) } });
+      return { ...updated, reactions: next };
     });
-    await publish(existing.tripId, "board:updated", { messageId: id, userId: user!.id });
-    return NextResponse.json({ ...msg, reactions: next });
+    if (!msg) return NextResponse.json({ error: "Сообщение уже удалено" }, { status: 404 });
+    publish(existing.tripId, "board:updated", { messageId: id, userId: user.id });
+    return NextResponse.json(msg);
   }
 
   return NextResponse.json({ error: "Нечего обновлять: передай pinned, content или reaction" }, { status: 400 });

@@ -1,5 +1,11 @@
 "use client";
 
+import { useIsOnline } from "@/hooks/use-is-online";
+
+import { useCurrentTripId } from "@/hooks/trip/trip-id";
+import { useTripStore } from "@/lib/trip-store";
+import { SectionCover, coverAction, coverSecondary } from "../section-cover";
+
 // Вкладка «Жильё»: где ночуем сегодня, лента проживаний по датам, предупреждения о
 // ночах без жилья и о двойной брони. Жильё — отдельная сущность (не пункты маршрута):
 // маршрут говорит «что делаем», эта вкладка — «где спим» (см. модель Lodging).
@@ -38,8 +44,11 @@ import { TaxiShowCard } from "./TaxiShowCard";
 type SheetState = Pick<LodgingSheetProps, "lodging" | "defaults"> | null;
 
 export function LodgingTab() {
-  const { data: trip } = useTrip();
-  const { data: lodgings, isLoading, isError, refetch } = useLodgings();
+  const tripId = useCurrentTripId();
+  const setTripSwitcherOpen = useTripStore((s) => s.setTripSwitcherOpen);
+  const online = useIsOnline();
+  const { data: trip, isError: tripError, isPaused: paused, refetch: refetchTrip } = useTrip();
+  const { data: lodgings, isLoading, isError, isPaused, refetch } = useLodgings();
   const { data: days } = useRouteDays();
   const { data: session } = useAuth();
 
@@ -60,22 +69,27 @@ export function LodgingTab() {
   // Отели из маршрута, ещё не перенесённые сюда
   const proposals = useMemo(() => (days && range ? proposeStays(days, sorted, range.lastKey) : []), [days, sorted, range]);
 
-  if (!trip || isLoading) return <LodgingSkeleton />;
-  if (isError) {
+  if (!tripId) return (
+    <SectionCover scene="stay" label="Жильё" title="Выберите поездку" caption="Здесь будут даты заселения и адреса отелей.">
+      <button type="button" className={coverAction} onClick={() => setTripSwitcherOpen(true)}>Мои поездки</button>
+    </SectionCover>
+  );
+  if (tripError || isError || (!trip && paused) || (!lodgings && isPaused)) {
     return (
       <div className="py-16 text-center space-y-3">
         <p className="text-sm text-muted-foreground">Не удалось загрузить жильё</p>
-        <button type="button" onClick={() => refetch()} className="min-h-11 px-5 rounded-xl border border-input text-sm font-medium">
+        <button type="button" onClick={() => { void refetchTrip(); void refetch(); }} className="min-h-11 px-5 rounded-xl border border-input text-sm font-medium">
           Повторить
         </button>
       </div>
     );
   }
 
+  if (!trip || isLoading) return <LodgingSkeleton />;
   const sym = symbolOf(trip.settings.currency);
   const myId = (session?.user as { id?: string } | undefined)?.id;
   const myRole = trip.participants.find((p) => p.id === myId)?.role;
-  const canEdit = myRole !== "viewer";
+  const canEdit = online && (myRole === "owner" || myRole === "member");
 
   const lastOut = sorted.length ? toDateKey(sorted[sorted.length - 1].checkOut) : null;
   const newDefaults = () => {
@@ -98,7 +112,7 @@ export function LodgingTab() {
     // Одна колонка ограничена по ширине: на десктопе растянутые на 1200px герой и
     // кнопки теряют форму, а лента читается лучше в узкой колонке
     <div className="space-y-4 mx-auto w-full max-w-2xl">
-      <div className="flex items-center gap-2">
+      {sorted.length > 0 && <div className="flex items-center gap-2">
         <h1 className="text-xl font-bold flex items-center gap-2">
           <BedDouble className="size-5 text-primary" aria-hidden="true" /> Жильё
         </h1>
@@ -111,7 +125,7 @@ export function LodgingTab() {
             <Plus className="size-4" aria-hidden="true" /> Добавить
           </button>
         )}
-      </div>
+      </div>}
 
       {sorted.length === 0 ? (
         <EmptyState
@@ -188,7 +202,7 @@ export function LodgingTab() {
         </>
       )}
 
-      {sheet && (
+      {canEdit && sheet && (
         <LodgingSheet
           lodging={sheet.lodging}
           defaults={sheet.defaults}
@@ -197,7 +211,7 @@ export function LodgingTab() {
           onClose={() => setSheet(null)}
         />
       )}
-      {importOpen && <HotelImportSheet proposals={proposals} currencySymbol={sym} onClose={() => setImportOpen(false)} />}
+      {canEdit && importOpen && <HotelImportSheet proposals={proposals} currencySymbol={sym} onClose={() => setImportOpen(false)} />}
       <AnimatePresence>
         {taxi && (
           <TaxiShowCard
@@ -266,46 +280,16 @@ function EmptyState({
 }) {
   const canImport = canEdit && importCount > 0;
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      className="rounded-3xl border border-dashed border-border bg-card/50 p-8 text-center space-y-3"
-    >
-      <div className="text-5xl" aria-hidden>
-        🏨
-      </div>
-      <h2 className="text-lg font-semibold">Пока нет жилья</h2>
-      <p className="text-sm text-muted-foreground max-w-xs mx-auto text-pretty">
-        {canImport
-          ? `В маршруте нашлись отели: ${importCount} ${plural(importCount, "проживание", "проживания", "проживаний")}. Перенесите их сюда, проверив названия и даты.`
-          : tripOver
-            ? "Жильё этой поездки не заполнено."
-            : "Добавьте отель с адресом на местном языке: в дороге одно нажатие покажет его таксисту, а приложение подскажет, где вы ночуете сегодня."}
-      </p>
-      {canImport && (
-        <button
-          type="button"
-          onClick={onImport}
-          className="min-h-12 px-6 rounded-xl bg-primary text-primary-foreground font-medium inline-flex items-center gap-1.5 active:scale-95 transition-transform"
-        >
-          Перенести отели из маршрута
-        </button>
-      )}
-      {canEdit && (
-        <div>
-          <button
-            type="button"
-            onClick={onAdd}
-            className={cn(
-              "inline-flex items-center gap-1.5 active:scale-95 transition-transform rounded-xl font-medium",
-              canImport ? "min-h-11 px-4 text-sm text-muted-foreground hover:text-foreground" : "min-h-12 px-6 bg-primary text-primary-foreground"
-            )}
-          >
-            <Plus className="size-4" aria-hidden="true" /> Добавить первое жильё
-          </button>
-        </div>
-      )}
-    </motion.div>
+    <SectionCover scene="stay" label="Жильё" title={tripOver ? "Где вы жили" : "Где остановиться"}
+      caption={canImport ? `Нашли ${importCount} ${plural(importCount, "отель", "отеля", "отелей")} в маршруте. Проверьте даты перед переносом.`
+        : !canEdit ? "Участники пока не добавили жильё."
+        : tripOver ? "Сохраните адреса отелей для следующей поездки."
+        : "Укажите даты и адрес. Его можно будет показать водителю крупным текстом."}>
+      {canImport && <button type="button" onClick={onImport} className={coverAction}>Перенести отели из маршрута</button>}
+      {canEdit && <button type="button" onClick={onAdd} className={canImport ? coverSecondary : coverAction}>
+        <Plus className="size-4" aria-hidden /> {canImport ? "Добавить вручную" : "Добавить первое жильё"}
+      </button>}
+    </SectionCover>
   );
 }
 

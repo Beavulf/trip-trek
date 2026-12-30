@@ -1,152 +1,281 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import { useTripStore } from "@/lib/trip-store";
+import { keepPreviousData, queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useTripStore, type TripTab } from "@/lib/trip-store";
+import { TabVisit, type Visits } from "@/components/trip/tab-memory";
 import { AppShell } from "@/components/trip/app-shell";
+import { InfoPanel } from "@/components/trip/info";
 import { Dashboard } from "@/components/trip/dashboard";
-import { motion } from "framer-motion";
+import { DashboardSkeleton } from "@/components/trip/dashboard/DashboardSkeleton";
+import { SessionError } from "@/components/auth/session-error";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
-import { Loader2 } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useState, type ComponentType } from "react";
 import { useAuth } from "@/hooks/use-auth";
-import { useCurrentTripId } from "@/hooks/trip/trip-id";
+import { getTripId, setTripId, useCurrentTripId } from "@/hooks/trip/trip-id";
+import { tripOptions } from "@/hooks/trip/use-trip";
+import { routeOptions } from "@/hooks/trip/use-route";
+import { tripListOptions } from "@/components/trip/trip-switcher";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
+import { uploadExpenses, pendingExpenses, rejectedExpense } from "@/lib/budget/offline-expenses";
+import { finishLaunch } from "@/lib/launch-fetch";
+import { boardOptions } from "@/hooks/trip/use-board";
+import { expensesOptions } from "@/hooks/trip/use-expenses";
+import { foodsOptions } from "@/hooks/trip/use-foods";
+import { journalOptions } from "@/hooks/trip/use-journal";
+import { lodgingsOptions } from "@/hooks/trip/use-lodgings";
+import { photosOptions } from "@/hooks/trip/use-photos";
+import { phrasesOptions } from "@/hooks/trip/use-phrases";
 
-// Лоадер вынесен: тот же импорт используется и для dynamic(), и для прогрева чанка в простое
-const loadTripMap = () => import("@/components/trip/trip-map");
+// Код вкладки хранится отдельно от данных поездки. Предзагрузка и открытие
+// используют один запрос. Повторный вход не ждёт ещё один import() и спиннер.
+type TabModule = { key: TripTab; View: ComponentType<{ active?: boolean }> };
+const loaders = {
+  timeline: () => import("@/components/trip/timeline").then(m => m.Timeline),
+  itinerary: () => import("@/components/trip/itinerary").then(m => m.Itinerary),
+  lodging: () => import("@/components/trip/lodging").then(m => m.LodgingTab),
+  gallery: () => import("@/components/trip/gallery").then(m => m.Gallery),
+  budget: () => import("@/components/trip/budget").then(m => m.Budget),
+  rest: () => import("@/components/trip/rest-chill").then(m => m.RestChill),
+  journal: () => import("@/components/trip/journal").then(m => m.Journal),
+  ai: () => import("@/components/trip/ai-summary").then(m => m.AISummary),
+  phrases: () => import("@/components/trip/phrasebook").then(m => m.Phrasebook),
+  weather: () => import("@/components/trip/weather-panel").then(m => m.WeatherPanel),
+  food: () => import("@/components/trip/food-guide").then(m => m.FoodGuide),
+  achievements: () => import("@/components/trip/achievements").then(m => m.Achievements),
+  board: () => import("@/components/trip/board").then(m => m.Board),
+  map: () => import("@/components/trip/trip-map").then(m => m.default),
+  dashboard: () => Dashboard,
+  info: () => InfoPanel,
+  // У старых сессий могла сохраниться удалённая вкладка.
+  transport: () => Dashboard,
+} satisfies Record<TripTab, () => TabModule["View"] | Promise<TabModule["View"]>>;
 
-// Leaflet работает только в браузере
-const TripMap = dynamic(loadTripMap, {
-  ssr: false,
-  loading: () => <div className="py-20 text-center text-muted-foreground">Загрузка карты…</div>,
+function tabOptions(key: TripTab) {
+  return queryOptions<TabModule>({
+    queryKey: ["tab-code", key],
+    queryFn: async () => ({ key, View: await loaders[key]() }),
+    initialData: key === "dashboard" || key === "info" ? { key, View: loaders[key]() } : undefined,
+    // Обзор и справка уже в оболочке. Остальные чанки могут быть в кэше SW без сети.
+    networkMode: "always",
+    staleTime: Infinity,
+    gcTime: Infinity,
+    retry: false,
+  });
+}
+
+function warmTab(client: QueryClient, key: TripTab) {
+  if (key === "dashboard" || key === "info") return;
+  const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (navigator.onLine && !network?.saveData && !/2g/.test(network?.effectiveType ?? "")) {
+    void client.prefetchQuery(tabOptions(key));
+  }
+}
+
+// Запрашиваем данные только после выбора раздела, параллельно с его кодом.
+// Наведение подгружает только JS. Ключи и проверка ответов общие с хуками экранов.
+function prefetchTabData(client: QueryClient, key: TripTab, tripId: string) {
+  switch (key) {
+    case "food": void client.prefetchQuery(foodsOptions(tripId)); break;
+    case "phrases": void client.prefetchQuery(phrasesOptions(tripId)); break;
+    case "board": void client.prefetchQuery(boardOptions(tripId)); break;
+    case "budget": void client.prefetchQuery(expensesOptions(tripId)); break;
+    case "journal": void client.prefetchQuery(journalOptions(tripId)); break;
+    case "gallery": void client.prefetchQuery(photosOptions(tripId)); break;
+    case "lodging":
+    case "itinerary": void client.prefetchQuery(lodgingsOptions(tripId)); break;
+    case "timeline":
+      void client.prefetchQuery(expensesOptions(tripId));
+      void client.prefetchQuery(journalOptions(tripId));
+      void client.prefetchQuery(photosOptions(tripId));
+      void client.prefetchQuery(lodgingsOptions(tripId));
+      break;
+  }
+}
+
+// Не перерисовываем весь старый экран только ради индикатора загрузки.
+const SectionView = memo(function SectionView({ View, active }: { View: TabModule["View"]; active?: boolean }) {
+  return <View active={active} />;
 });
 
-// Плейсхолдер на время загрузки чанка вкладки (ленивые импорты ниже).
-const TabLoader = () => (
-  <div className="py-16 flex justify-center">
-    <Loader2 className="size-6 animate-spin text-muted-foreground" />
-  </div>
-);
+function TripContent({ tripId }: { tripId: string }) {
+  const client = useQueryClient();
+  const activeTab = useTripStore((s) => s.activeTab);
+  const mapEverOpened = useTripStore((s) => s.mapEverOpened);
+  const tab = useQuery({ ...tabOptions(activeTab), placeholderData: keepPreviousData });
+  // Сохраняем вид карты после первого посещения. Подписка сама ничего не загружает.
+  const MapView = useQuery({ ...tabOptions("map"), enabled: false }).data?.View;
+  const shown = tab.data?.key;
+  const View = tab.data?.View;
+  const pending = tab.isPlaceholderData || tab.isPending;
 
-// Обзор — статически: это вкладка по умолчанию, её чанк нужен к первому кадру
-// (иначе лоадер→контент на холодном кэше даёт layout shift), а гости сюда не попадают
-// (middleware уводит их на /login до загрузки бандла).
-// Каждая прочая вкладка — отдельный чанк: на старте не тащим ~500 KiB неиспользуемого JS.
-const Timeline = dynamic(() => import("@/components/trip/timeline").then(m => m.Timeline), { loading: TabLoader });
-const Itinerary = dynamic(() => import("@/components/trip/itinerary").then(m => m.Itinerary), { loading: TabLoader });
-const LodgingTab = dynamic(() => import("@/components/trip/lodging").then(m => m.LodgingTab), { loading: TabLoader });
-const Gallery = dynamic(() => import("@/components/trip/gallery").then(m => m.Gallery), { loading: TabLoader });
-const Budget = dynamic(() => import("@/components/trip/budget").then(m => m.Budget), { loading: TabLoader });
-const RestChill = dynamic(() => import("@/components/trip/rest-chill").then(m => m.RestChill), { loading: TabLoader });
-const Journal = dynamic(() => import("@/components/trip/journal").then(m => m.Journal), { loading: TabLoader });
-// Справка должна открываться без сети, а чанк вкладки кэшируется только после загрузки: прогреваем заранее
-const loadInfoPanel = () => import("@/components/trip/info");
-const InfoPanel = dynamic(() => loadInfoPanel().then(m => m.InfoPanel), { loading: TabLoader });
-const AISummary = dynamic(() => import("@/components/trip/ai-summary").then(m => m.AISummary), { loading: TabLoader });
-const Phrasebook = dynamic(() => import("@/components/trip/phrasebook").then(m => m.Phrasebook), { loading: TabLoader });
-const WeatherPanel = dynamic(() => import("@/components/trip/weather-panel").then(m => m.WeatherPanel), { loading: TabLoader });
-const FoodGuide = dynamic(() => import("@/components/trip/food-guide").then(m => m.FoodGuide), { loading: TabLoader });
-const Achievements = dynamic(() => import("@/components/trip/achievements").then(m => m.Achievements), { loading: TabLoader });
-const Board = dynamic(() => import("@/components/trip/board").then(m => m.Board), { loading: TabLoader });
+  // Подписки первой открытой вкладки уже забрали свои ответы. Остатки
+  // не должны пригодиться при возврате из другого раздела или после правок.
+  useEffect(() => {
+    if (!pending) queueMicrotask(finishLaunch);
+  }, [pending]);
+
+  useEffect(() => {
+    if (pending && tripId && navigator.onLine) prefetchTabData(client, activeTab, tripId);
+  }, [activeTab, client, pending, tripId]);
+
+  const [visits] = useState<Visits>(() => new Map());
+  useLayoutEffect(() => {
+    if (shown === "map") window.scrollTo({ top: 0, behavior: "instant" });
+  }, [shown]);
+
+  return (
+    <>
+      {pending && (
+        <div className="tab-progress" role="status" aria-label="Загрузка раздела" />
+      )}
+      <div inert={pending} aria-busy={pending}>
+        {(mapEverOpened || shown === "map") && MapView && (
+          <div className={cn(shown !== "map" && "hidden")} aria-hidden={shown !== "map"}>
+            <SectionView View={MapView} active={shown === "map"} />
+          </div>
+        )}
+        {shown && shown !== "map" && View && (
+          <div className="trip-tab" data-section={shown} key={shown}>
+            <TabVisit tab={shown} visits={visits}><SectionView View={View} /></TabVisit>
+          </div>
+        )}
+      </div>
+      {!View && (tab.isError ? (
+        <section className="py-12 text-center space-y-3" role="alert">
+          <h1 className="text-xl font-semibold">Не удалось открыть раздел</h1>
+          <p className="text-sm text-muted-foreground">Проверьте подключение и повторите попытку. Сохранённая справка доступна без сети.</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <button type="button" className="min-h-11 rounded-xl bg-primary px-4 font-medium text-primary-foreground" onClick={() => void tab.refetch()}>Повторить</button>
+            <button type="button" className="min-h-11 rounded-xl border px-4 font-medium" onClick={() => useTripStore.getState().setActiveTab("info")}>Справка</button>
+          </div>
+        </section>
+      ) : <DashboardSkeleton />)}
+    </>
+  );
+}
+
+// Если данные уже пришли, отдаём их React вместе с сессией. Так шапка
+// не меняет ширину после появления счётчиков и приглашения. Укладываемся
+// в один кадр при 60 Гц, не блокируем навигацию при медленном ответе.
+function primeLaunch(client: QueryClient, userId: string) {
+  const launch = window.__tripLaunch;
+  if (!launch?.has("/api/trips")) return;
+  const prepare = client.fetchQuery(tripListOptions(userId)).then(async (trips) => {
+    if (window.__tripLaunch !== launch || !trips.length || useTripStore.getState().pendingTripId) return;
+    const selected = getTripId();
+    const id = trips.find(entry => entry.id === selected)?.id ?? trips[0].id;
+    if (id !== selected) setTripId(id);
+    const summary = client.prefetchQuery(tripOptions(id));
+    const tab = useTripStore.getState().activeTab;
+    if (tab === "dashboard" || tab === "itinerary" || tab === "map") {
+      await Promise.all([summary, client.prefetchQuery(routeOptions(id))]);
+    } else {
+      await summary;
+    }
+  }).catch(() => {
+    // Ошибку списка показывает TripListError с кнопкой повтора.
+  });
+  return Promise.race([prepare, new Promise<void>(resolve => setTimeout(resolve, 16))]);
+}
 
 export function MainApp() {
-  const { activeTab, mapEverOpened } = useTripStore();
+  const client = useQueryClient();
   const router = useRouter();
-  const { data: session, status } = useAuth();
+  useLayoutEffect(() => {
+    const search = window.location.search;
+    const store = useTripStore.getState();
+    const dayLink = /^\?day=[1-9]\d{0,4}$/.test(search);
+    // Вне сети ленивые вкладки и API могут быть недоступны. «В дорогу»
+    // входит в основную сборку и читает номер дня из ссылки на сохранённый план.
+    if (!navigator.onLine && (dayLink || (!search && store.activeTab !== "dashboard"))) {
+      store.setActiveTab("info");
+      return;
+    }
+    if (search !== "?tab=info" && search !== "?tab=itinerary") return;
+    // После запуска ярлык отработал. Перезагрузка уже должна помнить текущую вкладку.
+    useTripStore.getState().setActiveTab(search === "?tab=info" || !navigator.onLine ? "info" : "itinerary");
+    window.history.replaceState(window.history.state, "", "/" + window.location.hash);
+  }, []);
+  const { data: session, status, sessionError, retrySession } = useAuth(primeLaunch);
   const tripId = useCurrentTripId();
 
-  // Карта — самая тяжёлая вкладка (создание Leaflet-инстанса, сотни маркеров-нитей),
-  // поэтому живёт между переключениями вкладок: строится при первом заходе и дальше
-  // только прячется (display:none). Размонтирование возвращало бы пользователю
-  // «подвисание» на каждый возврат на вкладку. Флаг в сторе — транзиентный,
-  // после перезагрузки страницы карта строится заново при первом заходе.
-  const showMap = mapEverOpened || activeTab === "map";
-
-  // Прогрев ленивого чанка карты в простое после старта: первый заход на вкладку
-  // не ждёт ни сеть, ни парсинг (Safari не умеет requestIdleCallback — фолбэк на таймер)
+  const userId = session?.user?.id;
   useEffect(() => {
-    const warm = () => {
-      void loadTripMap();
-      void loadInfoPanel();
+    if (!userId || !tripId || status !== "authenticated") return;
+    let active = true;
+    let running = false;
+    const flush = async () => {
+      if (running || !navigator.onLine || !pendingExpenses(userId, tripId).some(row => !rejectedExpense(row))) return;
+      running = true;
+      const sent = await uploadExpenses(userId, tripId);
+      running = false;
+      if (!active) return;
+      if (sent) {
+        void client.invalidateQueries({ queryKey: ["expenses", tripId] });
+        void client.invalidateQueries({ queryKey: ["trip", tripId] });
+        toast.success(`Отправлено трат · ${sent}`);
+      }
+      const remaining = pendingExpenses(userId, tripId);
+      if (remaining.length) toast.error(remaining.some(rejectedExpense)
+        ? "Проверьте отклонённые траты в разделе «Справка»."
+        : "Остались неотправленные траты. Повторите в разделе «Справка».");
     };
-    if ("requestIdleCallback" in window) {
-      const id = window.requestIdleCallback(warm, { timeout: 5000 });
-      return () => window.cancelIdleCallback(id);
-    }
-    const t = setTimeout(warm, 2500);
-    return () => clearTimeout(t);
-  }, []);
+    void flush();
+    const events = ["online", "pageshow", "focus", "triptrek:sync-expenses"];
+    events.forEach(event => window.addEventListener(event, flush));
+    return () => {
+      active = false;
+      events.forEach(event => window.removeEventListener(event, flush));
+    };
+  }, [client, status, tripId, userId]);
+
+  const prepareTab = useCallback((key: TripTab) => warmTab(client, key), [client]);
+  useEffect(() => {
+    if (sessionError || status === "unauthenticated") finishLaunch();
+  }, [sessionError, status]);
+  useEffect(() => finishLaunch, []);
+
+  // При первой установке SW навигация и основные скрипты могли загрузиться до его запуска.
+  useEffect(() => {
+    if (process.env.NODE_ENV !== "production" || status !== "authenticated" ||
+      !("serviceWorker" in navigator) || !navigator.onLine) return;
+    let cancelled = false;
+    void navigator.serviceWorker.ready.then(({ active }) => {
+      if (cancelled || !active) return;
+      const assets = performance.getEntriesByType("resource")
+        .map((resource) => resource.name)
+        .filter((name) => name.startsWith(location.origin + "/_next/static/"));
+      active.postMessage({ type: "PREPARE_SHELL", assets });
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [status]);
 
   // Редирект только в useEffect (не во время рендера!)
   useEffect(() => {
     if (status === "unauthenticated") {
-      router.push("/login");
+      router.replace("/login");
     }
   }, [status, router]);
 
-  // Пока грузится — показываем спиннер
-  if (status === "loading") {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
-        <div className="flex flex-col items-center gap-3">
-          <Loader2 className="size-8 animate-spin text-primary" />
-          <p className="text-sm text-muted-foreground">Загрузка…</p>
-        </div>
-      </div>
-    );
-  }
+  if (sessionError) return <SessionError onRetry={retrySession} />;
 
-  // Не авторизован — показываем спиннер (useEffect выше сделает редирект)
-  if (status === "unauthenticated" || !session?.user) {
+  if (status !== "authenticated" || !session?.user) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
-        <div className="flex flex-col items-center gap-3">
-          <Loader2 className="size-8 animate-spin text-primary" />
-          <p className="text-sm text-muted-foreground">Перенаправление…</p>
+      <div className="min-h-dvh bg-background" role="status" aria-label="Открываем поездки">
+        <div className="h-[calc(107px+env(safe-area-inset-top))] border-b border-border bg-card/60" />
+        <div className="mx-auto w-full max-w-7xl px-3 py-4 sm:px-4">
+          <DashboardSkeleton />
         </div>
       </div>
     );
   }
 
   return (
-    <AppShell>
-      {/* Карта живёт вне keyed-обёртки framer: mount-once, при уходе со вкладки
-          прячется display:none, а не размонтируется. key=tripId — при смене поездки
-          карта честно строится заново (иначе остался бы вид и fit прошлой поездки). */}
-      <div
-        key={tripId || "no-trip"}
-        className={cn(activeTab !== "map" && "hidden")}
-        aria-hidden={activeTab !== "map"}
-      >
-        {showMap && <TripMap active={activeTab === "map"} />}
-      </div>
-      {/* Без AnimatePresence mode="wait": при быстрых переключениях вкладок exit-анимация
-          тяжёлой вкладки (карта/галерея) может застрять и заблокировать появление новой.
-          Оставляем только enter-анимацию — key меняет контент мгновенно. */}
-      {activeTab !== "map" && (
-        <motion.div
-          key={activeTab}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-        >
-          {activeTab === "dashboard" && <Dashboard />}
-          {activeTab === "timeline" && <Timeline />}
-          {activeTab === "itinerary" && <Itinerary />}
-          {activeTab === "lodging" && <LodgingTab />}
-          {activeTab === "gallery" && <Gallery />}
-          {activeTab === "budget" && <Budget />}
-          {activeTab === "rest" && <RestChill />}
-          {activeTab === "journal" && <Journal />}
-          {activeTab === "ai" && <AISummary />}
-          {activeTab === "food" && <FoodGuide />}
-          {activeTab === "phrases" && <Phrasebook />}
-          {activeTab === "weather" && <WeatherPanel />}
-          {activeTab === "board" && <Board />}
-          {activeTab === "achievements" && <Achievements />}
-          {activeTab === "info" && <InfoPanel />}
-        </motion.div>
-      )}
+    <AppShell onTabIntent={prepareTab}>
+      {/* При смене аккаунта или поездки предыдущий экран нельзя даже временно
+          показывать под новой шапкой. Состояние карты тоже принадлежит поездке. */}
+      <TripContent tripId={tripId} key={`${session.user.id}:${tripId}`} />
     </AppShell>
   );
 }

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/lib/api-auth";
 import { fetchJson } from "@/lib/outbound";
 import { userRateLimit } from "@/lib/rate-limit";
+import { addressMatches, addressSearchUrl, validLocation } from "@/lib/map-location";
+import { reserveGeocodeSlot } from "@/lib/geocode-place";
 
 // GET /api/geocode?lat=..&lng=.. — reverse geocoding (requires auth)
 export async function GET(req: NextRequest) {
@@ -16,17 +18,24 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const lat = searchParams.get("lat");
   const lng = searchParams.get("lng");
-  if (!lat || !lng) return NextResponse.json({ error: "lat, lng required" }, { status: 400 });
-
-  // Числовая валидация до интерполяции в URL: сырые строки позволяли инъекцию
-  // лишних параметров в запрос к Nominatim (аудит 2026-09-12)
-  const latNum = parseFloat(lat);
-  const lngNum = parseFloat(lng);
-  if (isNaN(latNum) || isNaN(lngNum) || Math.abs(latNum) > 90 || Math.abs(lngNum) > 180) {
+  const query = searchParams.get("q")?.trim();
+  const point = lat?.trim() && lng?.trim() ? { lat: Number(lat), lng: Number(lng) } : undefined;
+  if ((point && !validLocation(point)) || (!point && (lat !== null || lng !== null || query === undefined))) {
     return NextResponse.json({ error: "Невалидные координаты" }, { status: 400 });
   }
 
+  // Только явная отправка формы. Подсказки на каждый символ здесь не запрашиваем.
+  if (query !== undefined) {
+    if (query.length < 2 || query.length > 300) return NextResponse.json({ error: "Проверьте адрес." }, { status: 400 });
+    if (!await reserveGeocodeSlot()) return NextResponse.json({ error: "Поиск занят." }, { status: 503 });
+    const hits = await fetchJson<unknown[]>(addressSearchUrl(query, point), { cacheSec: 86400, timeoutMs: 8000, retries: 0 });
+    if (!Array.isArray(hits)) return NextResponse.json({ error: "Поиск недоступен." }, { status: 503 });
+    return NextResponse.json({ results: addressMatches(hits) });
+  }
+  if (!point) return NextResponse.json({ error: "Нужны координаты." }, { status: 400 });
+  const { lat: latNum, lng: lngNum } = point;
   try {
+    if (!await reserveGeocodeSlot()) throw new Error("geocode busy");
     // Интерполируем именно провалидированные числа: сырые lat/lng позволяли
     // инъекцию лишних параметров в URL к Nominatim (аудит 2026-10-02)
     const url = `https://nominatim.openstreetmap.org/reverse?lat=${latNum}&lon=${lngNum}&format=json&accept-language=ru&zoom=18`;
@@ -34,7 +43,7 @@ export async function GET(req: NextRequest) {
     const data = await fetchJson<{
       display_name?: string;
       address?: Record<string, string>;
-    }>(url, { cacheSec: 86400, timeoutMs: 8000 });
+    }>(url, { cacheSec: 86400, timeoutMs: 8000, retries: 0 });
     if (!data) throw new Error("geocode failed");
 
     // Формируем читаемый адрес
@@ -49,6 +58,7 @@ export async function GET(req: NextRequest) {
     ].filter(Boolean);
 
     const displayName = data.display_name || parts.join(", ");
+    if (!displayName) throw new Error("no address");
 
     return NextResponse.json({
       address: displayName,

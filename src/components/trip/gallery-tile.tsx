@@ -1,11 +1,10 @@
 "use client";
 
 // Плитки галереи вынесены из gallery.tsx и мемоизированы: тап по фото и каждый свайп в
-// лайтбоксе меняют состояние Gallery, а без memo это перерисовывало все 60+ плиток (каждая —
-// framer-motion с inline-стилями). Объекты Photo из TanStack Query стабильны между
+// лайтбоксе меняют состояние Gallery, а без memo это перерисовывало все 60+ плиток.
+// Объекты Photo из TanStack Query стабильны между
 // рефетчами (structural sharing), поэтому memo реально срабатывает.
 import { memo } from "react";
-import { motion } from "framer-motion";
 import { Check, EyeOff, MapPin, Star } from "lucide-react";
 import type { Photo } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -81,12 +80,11 @@ export const MasonryTile = memo(function MasonryTile({
   photo,
   index,
   onOpen,
-  animate,
   selecting,
   selected,
   onToggleSelect,
   onLongPress,
-}: TileProps & { animate: boolean }) {
+}: TileProps) {
   const longPress = useLongPress(() => onLongPress?.(photo.id), !!onLongPress);
   const hasDims = !!(photo.width && photo.height);
   const common = {
@@ -156,20 +154,8 @@ export const MasonryTile = memo(function MasonryTile({
     </>
   );
 
-  // Ступенчатый вход — только у первых кадров (animate), остальные — обычная кнопка без
-  // framer-motion: на длинных галереях лишние motion-компоненты стоили потока на телефоне
-  return animate ? (
-    <motion.button
-      {...common}
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.28, delay: Math.min(index * 0.03, 0.28), ease: [0.22, 1, 0.36, 1] }}
-    >
-      {body}
-    </motion.button>
-  ) : (
-    <button {...common}>{body}</button>
-  );
+  // Смена фильтра или сортировки не прячет уже загруженные снимки.
+  return <button {...common}>{body}</button>;
 });
 
 export const CompactTile = memo(function CompactTile({

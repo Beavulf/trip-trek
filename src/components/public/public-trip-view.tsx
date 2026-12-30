@@ -6,11 +6,12 @@
 // поездки: день за днём, внутри дня от раннего кадра к позднему (порядок задаёт сервер). Три действия гостя: лайк-сердечко,
 // скачивание ZIP всех фото, полноэкранный просмотр с подписями (YARL).
 // Дизайн-контракт: одна колонка max-w-2xl, акцент поездки тонирует обложку
-// и чипсы, motion — мягкие fade-up при входе в вьюпорт (уважая reduced motion).
+// и чипсы. Контент виден сразу, в том числе без JS.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { motion, type MotionProps } from "framer-motion";
+import { usePublicAccess } from "./use-public-access";
+import { motion } from "framer-motion";
 import { Camera, ChevronsLeft, ChevronsRight, Download, Heart, History, Images, MapPin, Play, Star, X } from "lucide-react";
 import { toast } from "sonner";
 import { Lightbox } from "yet-another-react-lightbox";
@@ -36,9 +37,8 @@ import { cn } from "@/lib/utils";
 import { formatTripDate } from "@/lib/trip-days";
 
 // Секция «Все фото» рендерится порциями: целиком это сотни кнопок,
-// картинок и IntersectionObserver'ов в DOM у гостя с телефона. Анимация входа — только у первых.
+// картинок в DOM у гостя с телефона.
 const ALL_PHOTOS_PAGE = 60;
-const REVEAL_FIRST = 12;
 
 // Листлет тянет осязаемый CSS/JS — на публичную страницу только по требованию
 const PublicMap = dynamic(() => import("./public-map").then((m) => m.PublicMap), {
@@ -72,6 +72,7 @@ export interface PublicTrip {
   endDate: string | null;
   totalDays: number;
   allowDownload: boolean;
+  expiresAt?: string | null;
   hearts: number;
   /** Всего фото в поездке; в photos лежит первая партия, остальное докачивается фоном */
   photosTotal: number;
@@ -131,7 +132,8 @@ interface ViewerState {
 }
 
 export function PublicTripView({ trip, token }: { trip: PublicTrip; token: string }) {
-  const [viewer, setViewer] = useState<ViewerState | null>(null);
+  const [opened, setViewer] = useState<ViewerState | null>(null);
+  const { check, unavailable, setUnavailable, allowDownload } = usePublicAccess(token, trip);
   const [activeDay, setActiveDay] = useState<number | null>(null);
   const [showFloatingBar, setShowFloatingBar] = useState(false);
   // reduced motion выясняем после монтирования: разница сервер/клиент сломала бы гидрацию
@@ -143,33 +145,39 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
   // целиком — главы-дни, «Лучшие кадры», карта и лайтбокс считаются по нему, —
   // поэтому докачку не привязываем к клику «Показать ещё».
   const [photos, setPhotos] = useState(trip.photos);
-
+  const [finished, setFinished] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const next = useRef(trip.photosNextCursor);
+  const viewer = opened?.full ? { ...opened, list: photos } : opened;
   useEffect(() => {
-    if (trip.photos.length >= trip.photosTotal || !trip.photosNextCursor) return;
-    let stopped = false;
+    if (unavailable || !next.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
     (async () => {
       try {
-        // keyset-курсор от последнего фото SSR-партии (его считает сервер); дальше
-        // сервер в nextCursor сам говорит, откуда брать следующую порцию
-        let cursor: string | null = trip.photosNextCursor ?? null;
-        while (!stopped) {
-          const res = await fetch(`/p/${token}/photos${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`);
-          if (!res.ok) return;
+        while (!signal.aborted && next.current) {
+          const cursor = next.current;
+          const res = await fetch(`/p/${token}/photos?cursor=${encodeURIComponent(cursor)}`, { signal, cache: "no-store" });
+          if (res.status === 404) return setUnavailable("closed");
+          if (!res.ok) throw new Error("Не удалось загрузить фото");
           const data = (await res.json()) as { photos: PublicPhoto[]; nextCursor: string | null };
-          if (stopped) return;
-          if (data.photos.length === 0) return;
-          setPhotos((prev) => [...prev, ...data.photos]);
-          if (!data.nextCursor) return;
-          cursor = data.nextCursor;
+          if (signal.aborted) return;
+          if (!Array.isArray(data.photos) || data.nextCursor === cursor) throw new Error("Некорректная порция фото");
+          next.current = data.nextCursor;
+          setPhotos((prev) => {
+            const ids = new Set(prev.map((p) => p.id));
+            return prev.concat(data.photos.filter((p) => !ids.has(p.id)));
+          });
+          if (!data.nextCursor) setFinished(true);
         }
       } catch {
-        // сеть пропала — гость видит, что успело догрузиться; секции не ломаются
+        if (!signal.aborted) setLoadFailed(true);
       }
     })();
-    return () => {
-      stopped = true;
-    };
-  }, [trip.photos, trip.photosTotal, trip.photosNextCursor, token]);
+    return () => controller.abort();
+  }, [attempt, token, unavailable, setUnavailable]);
+  const total = finished ? photos.length : Math.max(photos.length, trip.photosTotal);
 
   // Сердечко: анонимный лайк страницы, один тап с устройства (localStorage)
   const [hearts, setHearts] = useState(trip.hearts);
@@ -200,7 +208,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
 
   const cities = useMemo(() => {
     const seen: string[] = [];
-    for (const d of trip.days) if (!seen.includes(d.city)) seen.push(d.city);
+    for (const d of trip.days) if (d.city.trim() && !seen.includes(d.city)) seen.push(d.city);
     return seen;
   }, [trip.days]);
 
@@ -208,6 +216,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
     () => trip.days.flatMap((d) => d.places.map((p) => ({ ...p, dayNumber: d.dayNumber }))),
     [trip.days]
   );
+  const mapPlaces = useMemo(() => allPlaces.filter((p) => p.lat !== 0 || p.lng !== 0), [allPlaces]);
   // День на карте: null — вся поездка
   const [mapDay, setMapDay] = useState<number | null>(null);
   const visitedCount = allPlaces.filter((p) => p.visited).length;
@@ -245,10 +254,10 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
   // Дни, которым есть что показать на карте (место с координатами или фото с геометкой)
   const mapDays = useMemo(() => {
     const has = new Set<number>();
-    for (const p of allPlaces) if (p.lat && p.lng) has.add(p.dayNumber);
+    for (const p of mapPlaces) has.add(p.dayNumber);
     for (const p of photoPoints) if (p.dayNumber != null) has.add(p.dayNumber);
     return trip.days.filter((d) => has.has(d.dayNumber));
-  }, [allPlaces, photoPoints, trip.days]);
+  }, [mapPlaces, photoPoints, trip.days]);
 
   // Слайды лайтбокса: раньше собирались заново на каждый свайп вместе с перерисовкой всей
   // страницы; viewer.list от свайпа не меняется, так что мемо держится
@@ -313,7 +322,21 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
       : fmtShort(trip.startDate) || "скоро в путь";
 
   const zipUrl = `/p/${token}/photos.zip`;
-  const canDownloadZip = trip.allowDownload && photos.length > 0;
+  const canDownloadZip = allowDownload && photos.length > 0;
+  const download = async (url: string, name: string) => {
+    if (!(await check())) {
+      toast.error("Скачивание недоступно. Проверьте соединение и настройки ссылки.");
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+  };
+  const downloadZip = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    e.preventDefault();
+    void download(zipUrl, "triptrek-photos.zip");
+  };
 
   /** Тап по сердечку: поставить или забрать своё (состояние — на устройстве) */
   const toggleLike = async () => {
@@ -334,6 +357,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ undo }),
       });
+      if (r.status === 404) setUnavailable("closed");
       if (!r.ok) throw new Error("failed");
       const d = (await r.json()) as { hearts: number; undo: boolean };
       setHearts(d.hearts);
@@ -409,17 +433,6 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
     });
   };
 
-  /** Пропсы плавного появления; при reduced motion — без анимации */
-  const reveal = (delay = 0): MotionProps =>
-    reducedMotion
-      ? {}
-      : {
-          initial: { opacity: 0, y: 24 },
-          whileInView: { opacity: 1, y: 0 },
-          viewport: { once: true, margin: "-40px" },
-          transition: { duration: 0.5, delay, ease: "easeOut" },
-        };
-
   const viewerPhoto = viewer ? viewer.list[viewer.index] : null;
 
   // Плашка «Продолжить»: что показать гостю и куда она ведёт
@@ -432,12 +445,12 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
     const idx = indexById.get(resume.photoId);
     if (idx == null) {
       // фото ещё едет с сервера — подождём; докачалось всё, а его нет — удалено, предлагать нечего
-      return photos.length < trip.photosTotal ? { label: "Ищем ваше место…", ready: false } : null;
+      return !loadFailed && photos.length < total ? { label: "Ищем ваше место…", ready: false } : null;
     }
     const p = photos[idx];
     const city = p.dayNumber != null ? cityByDay.get(p.dayNumber) : undefined;
     return {
-      label: `Фото ${idx + 1} из ${trip.photosTotal}${p.dayNumber != null ? ` · День ${p.dayNumber}` : ""}${city ? ` · ${city}` : ""}`,
+      label: `Фото ${idx + 1} из ${total}${p.dayNumber != null ? ` · День ${p.dayNumber}` : ""}${city ? ` · ${city}` : ""}`,
       ready: true,
     };
   })();
@@ -452,6 +465,18 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
     setResume(null);
   };
 
+  if (unavailable) return (
+    <main className="min-h-screen grid place-items-center px-6 text-center">
+      <div className="max-w-sm space-y-3">
+        <h1 className="text-xl font-bold">{unavailable === "closed" ? "Доступ к поездке закрыт" : "Альбом изменился"}</h1>
+        <p className="text-sm text-muted-foreground">{unavailable === "closed"
+          ? "Попросите владельца проверить срок действия ссылки или прислать новую."
+          : "Часть фотографий больше недоступна. Обновите страницу, чтобы увидеть оставшиеся."}</p>
+        <button type="button" onClick={() => window.location.reload()} className="min-h-11 rounded-xl bg-primary px-4 text-sm text-primary-foreground">Обновить страницу</button>
+      </div>
+    </main>
+  );
+
   return (
     <main className="min-h-screen bg-background text-foreground">
       {/* ═══ Обложка ═══ */}
@@ -461,24 +486,17 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
           style={{ background: `radial-gradient(130% 90% at 50% 0%, ${trip.accent}2e, transparent 62%)` }}
           aria-hidden
         />
-        <div className="relative max-w-2xl mx-auto px-4 pt-8 pb-9 text-center">
+        <div className="relative max-w-2xl mx-auto px-4 py-6 text-center">
           <a
             href="/"
             className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-[0.2em] text-muted-foreground hover:text-foreground transition-colors"
           >
             🧭 TRIPTREK
           </a>
-          <motion.div
-            initial={reducedMotion ? undefined : { opacity: 0, scale: 0.8 }}
-            animate={reducedMotion ? undefined : { opacity: 1, scale: 1 }}
-            transition={{ duration: 0.5, ease: "easeOut" }}
-            className="text-6xl mt-6 select-none"
-            style={{ filter: `drop-shadow(0 10px 24px ${trip.accent}55)` }}
-            aria-hidden
-          >
+          <div className="mx-auto mt-4 grid size-14 place-items-center rounded-2xl bg-card/80 text-3xl shadow-sm" aria-hidden>
             {trip.emoji}
-          </motion.div>
-          <h1 className="mt-4 text-3xl sm:text-4xl font-extrabold tracking-tight text-balance">{trip.title}</h1>
+          </div>
+          <h1 className="mt-4 text-3xl sm:text-4xl font-extrabold tracking-tight text-balance break-words">{trip.title}</h1>
           <p className="mt-3 text-sm text-muted-foreground">
             {dateLabel} · {trip.totalDays} {plural(trip.totalDays, ["день", "дня", "дней"])}
           </p>
@@ -486,32 +504,31 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
 
           {/* Счётчики поездки: «0 из N мест» на витрине выглядит заброшенностью —
               посещения показываем только когда они есть */}
-          <div className="mt-5 flex flex-wrap justify-center gap-2">
+          <div className="mt-3 flex flex-wrap justify-center gap-2">
             {visitedCount > 0 && (
               <StatChip>
                 {visitedCount} из {allPlaces.length} мест
               </StatChip>
             )}
-            {cities.length > 0 && (
+            {cities.length > 1 && (
               <StatChip>
                 {cities.length} {plural(cities.length, ["город", "города", "городов"])}
               </StatChip>
             )}
-            {trip.photosTotal > 0 && (
+            {total > 0 && (
               <StatChip>
-                {trip.photosTotal} {plural(trip.photosTotal, ["фото", "фото", "фото"])}
+                {total} {plural(total, ["фото", "фото", "фото"])}
               </StatChip>
             )}
           </div>
 
           {/* Действия гостя: смотреть — главное, скачивание и сердечко — рядом */}
-          <div className="mt-6 flex flex-wrap justify-center gap-2.5">
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
               {photos.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setViewer({ list: photos, index: 0, full: true })}
-                  className="min-h-11 inline-flex items-center gap-2 rounded-full bg-primary text-primary-foreground px-5 text-sm font-semibold shadow-lg active:scale-95 transition-transform"
-                  style={{ boxShadow: `0 8px 24px ${trip.accent}44` }}
+                  className="min-h-11 w-full sm:w-auto inline-flex justify-center items-center gap-2 rounded-xl bg-primary text-primary-foreground px-4 text-sm font-semibold shadow-sm active:scale-95 transition-transform"
                 >
                   <Images className="size-4" /> Смотреть все фото
                 </button>
@@ -520,7 +537,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
                 <button
                   type="button"
                   onClick={() => setViewer({ list: photos, index: 0, full: true, show: true })}
-                  className="min-h-11 inline-flex items-center gap-2 rounded-full border border-border bg-card px-5 text-sm font-semibold hover:bg-accent active:scale-95 transition-all"
+                  className="min-h-11 inline-flex items-center gap-2 rounded-xl border border-border bg-card px-3 text-sm font-medium hover:bg-accent active:scale-95 transition-all"
                 >
                   <Play className="size-4 fill-current" /> Слайдшоу
                 </button>
@@ -528,8 +545,9 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
               {canDownloadZip && (
                 <a
                   href={zipUrl}
+                  onClick={downloadZip}
                   download
-                  className="min-h-11 inline-flex items-center gap-2 rounded-full border border-border bg-card px-5 text-sm font-semibold hover:bg-accent active:scale-95 transition-all"
+                  className="min-h-11 inline-flex items-center gap-2 rounded-xl border border-border bg-card px-3 text-sm font-medium hover:bg-accent active:scale-95 transition-all"
                 >
                   <Download className="size-4" /> Скачать ZIP
                 </a>
@@ -540,7 +558,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
                 disabled={likePending}
                 aria-label={liked ? "Забрать сердечко" : "Оставить сердечко"}
                 className={cn(
-                  "min-h-11 inline-flex items-center gap-2 rounded-full px-5 text-sm font-semibold border transition-all active:scale-95",
+                  "min-h-11 inline-flex items-center gap-2 rounded-xl px-3 text-sm font-medium border transition-all active:scale-95",
                   liked
                     ? "border-rose-400/40 bg-rose-500/10 text-rose-600 dark:text-rose-400"
                     : "border-border bg-card hover:bg-accent"
@@ -608,12 +626,11 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
                 не спорит с заголовком секции, на мобильном это вся ширина */}
             <div className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-3 pt-1">
               {favorites.map((p, i) => (
-                <motion.button
+                <button
                   key={p.url + i}
                   type="button"
                   onClick={() => setViewer({ list: favorites, index: i })}
                   className="relative shrink-0 snap-start w-40 sm:w-48 aspect-[3/4] rounded-2xl overflow-hidden bg-muted text-left active:scale-[0.97] transition-transform"
-                  {...(reducedMotion ? {} : reveal(Math.min(i * 0.05, 0.3)))}
                   aria-label={p.caption ?? "Лучшее фото поездки"}
                 >
                   <img
@@ -634,7 +651,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
                       {p.caption}
                     </span>
                   )}
-                </motion.button>
+                </button>
               ))}
             </div>
           </div>
@@ -643,7 +660,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
 
       {/* Совсем свежая поездка: без маршрута и фото страница — приглашение,
           а не обрыв после обложки */}
-      {trip.days.length === 0 && trip.photosTotal === 0 && (
+      {trip.days.length === 0 && total === 0 && (
         <p className="max-w-md mx-auto px-4 pb-12 text-center text-sm text-muted-foreground leading-relaxed">
           Маршрут и фото появятся здесь позже — путешествие только собирается. Заглядывайте ещё!
         </p>
@@ -666,14 +683,14 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
                     onClick={() => jumpToDay(d.dayNumber)}
                     aria-current={activeDay === d.dayNumber}
                     className={cn(
-                      "shrink-0 min-h-8 px-2.5 rounded-full text-xs font-semibold tabular-nums transition-colors",
+                      "shrink-0 min-h-10 px-3 rounded-full text-xs font-semibold tabular-nums transition-colors",
                       activeDay === d.dayNumber
                         ? "text-white"
                         : "text-muted-foreground hover:text-foreground bg-muted/60"
                     )}
                     style={activeDay === d.dayNumber ? { background: trip.accent } : undefined}
                   >
-                    Д{d.dayNumber}
+                    День {d.dayNumber}
                     <span className="hidden sm:inline font-normal opacity-75"> · {d.city}</span>
                   </button>
                 ))}
@@ -688,7 +705,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
             const shown = dayPhotos.slice(0, 6);
             const hiddenCount = dayPhotos.length - shown.length;
             return (
-              <Reveal key={d.dayNumber} disabled={reducedMotion} className="py-7 scroll-mt-16" id={`day-${d.dayNumber}`}>
+              <section key={d.dayNumber} className="py-5 scroll-mt-16" id={`day-${d.dayNumber}`}>
                 <div className="flex items-center gap-2.5">
                   <span
                     className="text-[11px] font-bold tabular-nums rounded-lg px-2 py-1"
@@ -712,13 +729,13 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
                 {d.summary && <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed">{d.summary}</p>}
 
                 {dayPhotos.length > 0 && (
-                  <div className="mt-4 grid grid-cols-3 gap-1.5">
+                  <div className={cn("mt-4 grid gap-1.5", shown.length === 1 ? "grid-cols-1" : shown.length === 2 ? "grid-cols-2" : "grid-cols-3")}>
                     {shown.map((p, i) => (
                       <button
                         key={p.url + i}
                         type="button"
                         onClick={() => setViewer({ list: photos, index: indexById.get(p.id) ?? 0, full: true })}
-                        className="relative aspect-square rounded-xl overflow-hidden bg-muted active:scale-[0.97] transition-transform"
+                        className={cn("relative rounded-xl overflow-hidden bg-muted active:scale-[0.97] transition-transform", shown.length === 1 ? "aspect-[2/1]" : "aspect-square")}
                         aria-label={p.caption ?? `Фото, день ${d.dayNumber}`}
                       >
                         <img
@@ -760,7 +777,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
                     ))}
                   </div>
                 )}
-              </Reveal>
+              </section>
             );
           })}
           </div>
@@ -771,7 +788,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
       {photos.length > 0 && (
         <section className="max-w-2xl mx-auto px-4 py-7 border-t border-border/60">
           <SectionTitle icon={<Camera className="size-3.5" />}>
-            Все фото · {trip.photosTotal}
+            Все фото · {total}
           </SectionTitle>
           {allGroups.map((g, gi) => (
             <div key={`${g.dayNumber ?? "none"}-${gi}`} className={gi > 0 ? "mt-6" : undefined}>
@@ -791,12 +808,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
               )}
               <div className="columns-2 sm:columns-3 gap-2 [&>*]:mb-2">
                 {g.items.map(({ p, i }) => (
-                  <Reveal
-                    key={p.url + i}
-                    disabled={reducedMotion || i >= REVEAL_FIRST}
-                    delay={Math.min((i % 6) * 0.04, 0.2)}
-                    className="break-inside-avoid"
-                  >
+                  <div key={p.id} className="break-inside-avoid">
                     <button
                       type="button"
                       onClick={() => setViewer({ list: photos, index: i, full: true })}
@@ -827,7 +839,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
                         </span>
                       )}
                     </button>
-                  </Reveal>
+                  </div>
                 ))}
               </div>
             </div>
@@ -835,7 +847,13 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
           {/* Кнопка живёт в двух состояниях: есть что раскрыть из загруженного —
               раскрываем; порции ещё едут с сервера — ждём (остаток честный, от
               photosTotal, а не от длины загруженного списка) */}
-          {(allShown < photos.length || allShown < trip.photosTotal) && (
+          {loadFailed && (
+            <div className="flex items-center justify-between gap-3 rounded-xl bg-muted p-3 text-sm" role="status">
+              <p>Открыто {photos.length} из {total} фото. Остальные загрузить не удалось.</p>
+              <button type="button" className="min-h-11 font-medium text-primary" onClick={() => { setLoadFailed(false); setAttempt((n) => n + 1); }}>Повторить</button>
+            </div>
+          )}
+          {(allShown < photos.length || (!loadFailed && allShown < total)) && (
             <div className="flex justify-center pt-4">
               <button
                 type="button"
@@ -844,7 +862,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
                 className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-secondary border border-border px-5 text-xs font-medium active:scale-95 transition-transform disabled:opacity-60 disabled:active:scale-100"
               >
                 {allShown < photos.length
-                  ? `Показать ещё · осталось ${trip.photosTotal - allShown}`
+                  ? `Показать ещё · осталось ${total - allShown}`
                   : "Загружаем ещё…"}
               </button>
             </div>
@@ -853,7 +871,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
       )}
 
       {/* ═══ Карта ═══ */}
-      {allPlaces.length > 0 && (
+      {(mapPlaces.length > 0 || photoPoints.length > 0) && (
         <section className="max-w-2xl mx-auto px-4 py-7 border-t border-border/60">
           <SectionTitle icon={<MapPin className="size-3.5" />}>Карта путешествия</SectionTitle>
           {/* День на карте: «Все дни» или один день — его места по порядку маршрута и его фото */}
@@ -879,7 +897,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
             </div>
           )}
           <PublicMap
-            places={allPlaces}
+            places={mapPlaces}
             photoPoints={photoPoints}
             activeDay={mapDay}
             accent={trip.accent}
@@ -892,7 +910,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
             <p className="mt-2 text-xs text-muted-foreground">
               День {mapDay} · {cityByDay.get(mapDay)}
               {" — "}
-              {allPlaces.filter((p) => p.dayNumber === mapDay && p.lat && p.lng).length} мест,{" "}
+              {mapPlaces.filter((p) => p.dayNumber === mapDay).length} мест,{" "}
               {photoPoints.filter((p) => p.dayNumber === mapDay).length} фото с геометкой
             </p>
           )}
@@ -931,7 +949,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
       <motion.div
           initial={false}
           animate={{ y: showFloatingBar ? 0 : 80, opacity: showFloatingBar ? 1 : 0 }}
-          transition={{ duration: 0.25, ease: "easeOut" }}
+          transition={{ duration: reducedMotion ? 0 : 0.2, ease: "easeOut" }}
           className="fixed inset-x-0 bottom-[calc(0.9rem+env(safe-area-inset-bottom))] z-40 flex justify-center pointer-events-none sm:hidden"
           aria-hidden={!showFloatingBar}
         >
@@ -955,6 +973,7 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
             {canDownloadZip && (
               <a
                 href={zipUrl}
+                onClick={downloadZip}
                 download
                 aria-label="Скачать все фото ZIP-архивом"
                 tabIndex={showFloatingBar ? 0 : -1}
@@ -1036,20 +1055,14 @@ export function PublicTripView({ trip, token }: { trip: PublicTrip; token: strin
                   <ChevronsRight className="size-5" />
                 </button>
               ),
-              <button
+              allowDownload && <button
                 key="download"
                 type="button"
                 aria-label="Скачать фото"
                 title="Скачать фото"
                 onClick={(e) => {
                   e.stopPropagation();
-                  const a = document.createElement("a");
-                  a.href = viewerPhoto.url;
-                  a.download = photoFileName(viewerPhoto);
-                  document.body.appendChild(a);
-                  a.click();
-                  a.remove();
-                  toast.success("Фото скачивается");
+                  void download(viewerPhoto.url, photoFileName(viewerPhoto));
                 }}
                 className="size-11 rounded-full grid place-items-center text-white bg-white/10 hover:bg-white/20 active:scale-90 transition-transform"
               >
@@ -1081,40 +1094,5 @@ function SectionTitle({ icon, children }: { icon: React.ReactNode; children: Rea
     <h2 className="mb-3 text-xs font-semibold text-muted-foreground uppercase tracking-widest flex items-center gap-1.5">
       {icon} {children}
     </h2>
-  );
-}
-
-/** Плавное появление секции при входе в вьюпорт; disabled — при reduced motion */
-function Reveal({
-  disabled,
-  delay = 0,
-  className,
-  id,
-  children,
-}: {
-  disabled: boolean;
-  delay?: number;
-  className?: string;
-  id?: string;
-  children: React.ReactNode;
-}) {
-  if (disabled) {
-    return (
-      <section id={id} className={className}>
-        {children}
-      </section>
-    );
-  }
-  return (
-    <motion.section
-      id={id}
-      className={className}
-      initial={{ opacity: 0, y: 24 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, margin: "-40px" }}
-      transition={{ duration: 0.5, delay, ease: "easeOut" }}
-    >
-      {children}
-    </motion.section>
   );
 }

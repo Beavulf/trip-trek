@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { db } from "@/lib/db";
 import { publish } from "@/lib/ws-bus";
 import { requireTripMember, requireUser, requireTripEditor } from "@/lib/api-auth";
@@ -42,6 +43,19 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(photos);
 }
 
+// Очередь проверяет право загрузки перед отправкой байтов. В другую вкладку
+// могли войти под другим аккаунтом, у которого тоже есть доступ к этой поездке.
+export async function HEAD(req: NextRequest) {
+  const tripId = req.nextUrl.searchParams.get("tripId");
+  if (!tripId) return new NextResponse(null, { status: 400 });
+  const auth = await requireUser(req);
+  if (auth.response || req.headers.get("x-upload-user") !== auth.user.id) {
+    return new NextResponse(null, { status: 401 });
+  }
+  const { response } = await requireTripEditor(req, tripId);
+  return new NextResponse(null, { status: response?.status ?? 204, headers: { "Cache-Control": "no-store" } });
+}
+
 // POST — загрузка фото
 export async function POST(req: NextRequest) {
   // requireUser ДО парсинга multipart: анонимный запрос не должен заставлять
@@ -49,14 +63,24 @@ export async function POST(req: NextRequest) {
   // поэтому membership-проверка — только после parse.
   const auth = await requireUser(req);
   if (auth.response) return auth.response;
+  const expectedUser = req.headers.get("x-upload-user");
+  if (expectedUser !== null && expectedUser !== auth.user.id) {
+    return NextResponse.json({ error: "Войдите под аккаунтом, в котором выбрали фото." }, { status: 401 });
+  }
 
-  const formData = await req.formData();
-  const file = formData.get("file") as File | null;
-  const dayId = formData.get("dayId") as string;
-  const tripId = formData.get("tripId") as string;
+  const formData = await req.formData().catch(() => null);
+  if (!formData) return NextResponse.json({ error: "Не удалось прочитать файл" }, { status: 400 });
+  const field = (key: string) => {
+    const value = formData.get(key);
+    return typeof value === "string" ? value : "";
+  };
+  const file = formData.get("file");
+  const dayId = field("dayId");
+  const tripId = field("tripId");
+  const placeId = field("placeId") || null;
 
-  if (!file || !dayId || !tripId) {
-    return NextResponse.json({ error: "file, dayId, tripId required" }, { status: 400 });
+  if (!file || typeof file === "string" || !dayId || !tripId || (formData.has("placeId") && !placeId)) {
+    return NextResponse.json({ error: "Проверьте фото, поездку и выбранный день." }, { status: 400 });
   }
 
   const { user, response } = await requireTripEditor(req, tripId);
@@ -82,54 +106,48 @@ export async function POST(req: NextRequest) {
 
   // dayId обязан принадлежать этой поездке — проверяем ДО тяжёлой обработки
   // файла (аудит 2026-09-12; как в journal)
+  const missingTarget = () => NextResponse.json({
+    error: placeId ? "Место перенесли или удалили. Откройте актуальный маршрут и выберите фото заново."
+      : "Такого дня в поездке больше нет. Выберите фото и день заново.",
+  }, { status: 400 });
   const day = await db.day.findFirst({ where: { id: dayId, tripId }, select: { id: true } });
-  if (!day) {
-    return NextResponse.json({ error: "day не принадлежит этой поездке" }, { status: 400 });
+  if (!day) return missingTarget();
+  if (placeId && !await db.place.findFirst({ where: { id: placeId, tripId, dayId }, select: { id: true } })) {
+    return missingTarget();
   }
 
-  // Защита общего диска (на нём же база): лимит числа фото в поездке и «кончается место».
-  // Лимит — 4xx (очередь покажет текст и не будет повторять), нехватка места — 507: это временно,
-  // очередь подождёт и повторит, фото не пропадут
-  const quotaError = photoQuotaError(await db.photo.count({ where: { tripId } }));
-  if (quotaError) {
-    return NextResponse.json({ error: quotaError }, { status: 413 });
-  }
-  if (diskLevel(await readDiskSpaceCached(UPLOADS_ROOT())) === "critical") {
-    return NextResponse.json(
-      { error: "На сервере почти закончилось место. Мы уже знаем об этом — фото загрузится позже само." },
-      { status: 507 }
-    );
-  }
-
-  const placeId = (formData.get("placeId") as string) || null;
   const userId = user!.id;
-  const caption = ((formData.get("caption") as string) || "").slice(0, 300) || null;
+  const caption = field("caption").slice(0, 300) || null;
   // Координаты от клиента — не доверенный ввод: мусор/вне диапазона → null
   // (NaN в Prisma-Float падал бы 500), GPS из EXIF их всё равно надёжнее
   const latRaw = formData.get("lat") ? parseFloat(formData.get("lat") as string) : null;
   const lngRaw = formData.get("lng") ? parseFloat(formData.get("lng") as string) : null;
   const lat = latRaw !== null && Number.isFinite(latRaw) && Math.abs(latRaw) <= 90 ? latRaw : null;
   const lng = lngRaw !== null && Number.isFinite(lngRaw) && Math.abs(lngRaw) <= 180 ? lngRaw : null;
-  const address = ((formData.get("address") as string) || "").slice(0, 300) || null;
+  const address = field("address").slice(0, 300) || null;
   // Отпечаток содержимого (sha256 оригинала, считает клиент): тот же кадр —
   // тот же отпечаток, повтор в поездке отклоняем (дедуп вечерних батчей)
-  const contentHash = ((formData.get("contentHash") as string) || "").toLowerCase();
-  if (contentHash && !/^[0-9a-f]{64}$/.test(contentHash)) {
+  const clientHash = field("contentHash").toLowerCase();
+  if (clientHash && !/^[0-9a-f]{64}$/.test(clientHash)) {
     return NextResponse.json({ error: "contentHash: ожидается sha256-hex" }, { status: 400 });
   }
 
+  // Если на устройстве недоступен WebCrypto, повтор отправляет тот же сохранённый блоб.
+  const fallbackBytes = clientHash ? null : Buffer.from(await file.arrayBuffer());
+  const contentHash = clientHash || createHash("sha256").update(fallbackBytes!).digest("hex");
   const createPhoto = async (): Promise<NextResponse> => {
-    if (contentHash) {
-      const dup = await db.photo.findFirst({
-        where: { tripId, contentHash },
-        select: { id: true },
-      });
-      if (dup) {
-        return NextResponse.json(
-          { error: "Это фото уже загружено в поездку", duplicateOf: dup.id },
-          { status: 409 }
-        );
+    // Потерянный ответ последнего свободного слота тоже должен распознаться как успех.
+    const dup = await db.photo.findFirst({ where: { tripId, contentHash }, select: { id: true, placeId: true } });
+    if (dup) {
+      if (placeId && dup.placeId !== placeId) {
+        return NextResponse.json({ error: "Это фото уже есть в галерее поездки. К этому месту оно не добавлено." }, { status: 422 });
       }
+      return NextResponse.json({ error: "Это фото уже загружено в поездку", duplicateOf: dup.id }, { status: 409 });
+    }
+    const quotaError = photoQuotaError(await db.photo.count({ where: { tripId } }));
+    if (quotaError) return NextResponse.json({ error: quotaError }, { status: 413 });
+    if (diskLevel(await readDiskSpaceCached(UPLOADS_ROOT())) === "critical") {
+      return NextResponse.json({ error: "На сервере мало места. Попробуем загрузить фото позже." }, { status: 507 });
     }
     // Дата съёмки из EXIF (клиент читает до загрузки — storage EXIF выпиливает).
     // Валидируем: часы камеры врут в обе стороны; мусор → время загрузки как раньше
@@ -153,7 +171,7 @@ export async function POST(req: NextRequest) {
     // (EXIF/GPS выпиливаются), никакого raw-fallback
     let urls: { url: string; thumbUrl?: string; width?: number; height?: number };
     try {
-      urls = await storagePut({ data: Buffer.from(await file.arrayBuffer()), kind: "photo" });
+      urls = await storagePut({ data: fallbackBytes ?? Buffer.from(await file.arrayBuffer()), kind: "photo" });
     } catch (e) {
       if (e instanceof StorageError) {
         return NextResponse.json({ error: e.message }, { status: e.status });
@@ -162,32 +180,61 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Ошибка обработки фото" }, { status: 500 });
     }
 
-    const photo = await db.photo.create({
-      data: {
-        url: urls.url,
-        thumbUrl: urls.thumbUrl ?? urls.url,
-        // Размеры файла → aspect-ratio плитки галереи: без них masonry считает каждую
-        // плитку заглушкой и подтягивает лишние картинки, а колонки прыгают на загрузке
-        width: urls.width ?? null,
-        height: urls.height ?? null,
-        caption,
-        dayId,
-        tripId,
-        placeId,
-        userId,
-        lat,
-        lng,
-        address,
-        takenAt,
-        ...(contentHash ? { contentHash } : {}),
-      },
-      // user — проекцией, а не целиком: include user:true тянет в ответ весь ряд
-      // юзера вместе с хешем пароля (привычка из journal/photos GET)
-      include: {
-        day: true,
-        user: { select: { id: true, name: true, emoji: true, color: true, avatarUrl: true } },
-      },
+    // За время сжатия могли снять доступ или перенести место. Проверяем ещё раз
+    // под блокировкой, до записи и до уведомления других участников.
+    const photo = await db.$transaction(async (tx) => {
+      const editors = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "TripMember" WHERE "tripId" = ${tripId} AND "userId" = ${userId}
+        AND "role" <> 'viewer' FOR SHARE
+      `;
+      if (!editors.length) return "denied";
+      if (placeId) {
+        const places = await tx.$queryRaw<{ id: string }[]>`
+          SELECT "id" FROM "Place" WHERE "id" = ${placeId} AND "tripId" = ${tripId} AND "dayId" = ${dayId} FOR SHARE
+        `;
+        if (!places.length) return "missing";
+      }
+      return tx.photo.create({
+        data: {
+          url: urls.url,
+          thumbUrl: urls.thumbUrl ?? urls.url,
+          // Размеры файла → aspect-ratio плитки галереи: без них masonry считает каждую
+          // плитку заглушкой и подтягивает лишние картинки, а колонки прыгают на загрузке
+          width: urls.width ?? null,
+          height: urls.height ?? null,
+          caption,
+          dayId,
+          tripId,
+          placeId,
+          userId,
+          lat,
+          lng,
+          address,
+          takenAt,
+          contentHash,
+        },
+        // user — проекцией, а не целиком: include user:true тянет в ответ весь ряд
+        // юзера вместе с хешем пароля (привычка из journal/photos GET)
+        include: {
+          day: true,
+          place: { select: { name: true, lat: true, lng: true } },
+          user: { select: { id: true, name: true, emoji: true, color: true, avatarUrl: true } },
+        },
+      });
+    }).catch(async (error) => {
+      // При потере соединения на COMMIT результат неизвестен. Чистим файлы
+      // только если БД явно отвергла запись из-за исчезнувшей связи.
+      if (error?.code === "P2003") {
+        await discardUploaded(urls);
+        return "missing" as const;
+      }
+      throw error;
     });
+    if (photo === "denied" || photo === "missing") {
+      await discardUploaded(urls);
+      if (photo === "missing") return missingTarget();
+      return NextResponse.json({ error: "Нет права добавлять фото в поездку." }, { status: 403 });
+    }
     publish(
       tripId,
       "photo:added",
@@ -206,7 +253,13 @@ export async function POST(req: NextRequest) {
   // с одним выбором) без замка оба проходят проверку дубля раньше, чем появится запись, и в
   // поездке оказывается двойник. Процесс один (ADR-0001), поэтому хватает замка по ключу
   // «поездка + отпечаток»; уникальный индекс потребовал бы миграции по боевой таблице.
-  return contentHash ? withKeyLock(`photo:${tripId}:${contentHash}`, createPhoto) : createPhoto();
+  return withKeyLock(`photo:${tripId}:${contentHash}`, createPhoto);
+}
+
+async function discardUploaded(urls: { url: string; thumbUrl?: string }) {
+  for (const url of new Set([urls.url, urls.thumbUrl])) {
+    if (url) await storageRemove(url).catch(() => {});
+  }
 }
 
 // DELETE

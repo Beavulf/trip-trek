@@ -94,13 +94,13 @@ function onDrain({ done, failed }: DrainSummary): void {
   }
   if (failed > 0) {
     toast.error(done > 0 ? `Загружено ${done}, не удалось ${failed}` : `Не удалось загрузить ${failed} фото`, {
-      description: "Откройте список — упавшие кадры можно отправить повторно",
+      id: "upload-result",
+      description: "Причина указана в очереди.",
       action: { label: "Открыть", onClick: () => useTripStore.getState().setUploadManagerOpen(true) },
       duration: 10_000,
     });
-  } else if (done > 1) {
-    // Одиночный кадр юзер уже отпраздновал тостом «Фото добавлено» при отправке — второй не нужен
-    toast.success(`Загружено ${done} фото 📸`);
+  } else if (done > 0) {
+    toast.success(done === 1 ? "Фото в галерее" : `В галерее ещё ${done} фото`, { id: "upload-result" });
   }
 }
 
@@ -178,17 +178,18 @@ export function startUploadQueue(qc: QueryClient, userId: string): () => void {
   queryClient = qc;
   const q = getUploadQueue();
   const wake = createWakeLock();
+  let stopped = false;
 
   void q.init(userId).then(({ committed }) => {
-    // Повторный вход без перезагрузки: пауза «нужно войти» должна сняться, а не ждать сворачивания
-    q.resumedFromBackground(0);
+    if (stopped) return;
     // id дедупит повторный вызов (StrictMode, перемонтирование оболочки)
     if (committed > 0) toast.info(`Продолжаем загрузку: ${committed} фото`, { id: "upload-resume", duration: 5_000 });
   });
 
   let wasActive = false;
   const sync = () => {
-    const active = q.getSnapshot().active;
+    const snapshot = q.getSnapshot();
+    const active = snapshot.active && !snapshot.pause;
     setUploadBusy(active);
     if (active === wasActive) return;
     wasActive = active;
@@ -235,7 +236,13 @@ export function startUploadQueue(qc: QueryClient, userId: string): () => void {
   window.addEventListener("beforeunload", onBeforeUnload);
 
   return () => {
+    stopped = true;
     unsubscribe();
+    q.detach(userId);
+    if (flushTimer) clearTimeout(flushTimer);
+    flushTimer = null;
+    uploadedBuffer.length = 0;
+    queryClient = null;
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pageshow", onPageShow);
     window.removeEventListener("online", onOnline);

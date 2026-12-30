@@ -1,224 +1,148 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { motion, useReducedMotion } from "framer-motion";
-import {
-  CheckCircle2,
-  Compass,
-  Pencil,
-  Plane,
-  Users,
-} from "lucide-react";
-import type { Day, TripSummary } from "@/lib/types";
+import { useState } from "react";
+import { BedDouble, BookOpen, CalendarDays, ImagePlus, Images, Languages, ListChecks, MapPin, Pencil, UserPlus, Wallet, WalletCards } from "lucide-react";
+import type { TripDay, TripSummary } from "@/lib/types";
 import { plural } from "@/lib/utils";
-import { useAuth } from "@/hooks/use-auth";
 import { useWeather } from "@/hooks/use-trip";
 import { useTripStore } from "@/lib/trip-store";
 import { DatesEditor } from "./DatesEditor";
 import { formatTripDate } from "@/lib/trip-days";
+import { overviewActions, type OverviewPeriod } from "./dashboard-plan";
 
 interface DashboardHeroProps {
   trip: TripSummary;
-  currentDay: Day | undefined;
-  cityEmoji: string;
-  isBefore: boolean;
-  isAfter: boolean;
-  daysRemaining: number;
+  day?: TripDay;
+  period: OverviewPeriod;
+  dayNumber: number;
+  canInvite: boolean;
+  canEdit: boolean;
+  canEditDates: boolean;
 }
 
-// Приветствие по времени суток (перекликается с Chill) — считаем только на клиенте,
-// чтобы не ловить hydration mismatch.
-function dayGreeting(): { text: string; emoji: string } {
-  const h = new Date().getHours();
-  if (h >= 5 && h < 12) return { text: "Доброе утро", emoji: "☀️" };
-  if (h >= 12 && h < 18) return { text: "Добрый день", emoji: "🌤️" };
-  if (h >= 18 && h < 23) return { text: "Добрый вечер", emoji: "🌆" };
-  return { text: "Доброй ночи", emoji: "🌙" };
-}
-
-function dateRu(iso: string) {
-  return formatTripDate(iso, { day: "numeric", month: "long" });
-}
-
-export function DashboardHero({
-  trip,
-  currentDay,
-  cityEmoji,
-  isBefore,
-  isAfter,
-  daysRemaining,
-}: DashboardHeroProps) {
-  const reduceMotion = useReducedMotion();
-  const { setActiveTab } = useTripStore();
-  const { data: session } = useAuth();
-  const currentUserId = (session?.user as { id?: string } | undefined)?.id || "";
-  const isOwner = !!trip.participants?.find((p) => p.role === "owner" && p.id === currentUserId);
-
+export function DashboardHero({ trip, day, period, dayNumber, canInvite, canEdit, canEditDates }: DashboardHeroProps) {
   const [showDates, setShowDates] = useState(false);
-  const [greeting, setGreeting] = useState<{ text: string; emoji: string } | null>(null);
-  useEffect(() => {
-    // Час зависит от устройства — считаем на монтировании (SSR рендерит fallback).
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setGreeting(dayGreeting());
-  }, []);
-
-  const status = trip.trip?.status || "planning";
-  const inviteCode = trip.trip?.inviteCode ?? trip.settings.inviteCode;
-  const totalDays = trip.settings.totalDays;
-  const currentCityKey = currentDay?.cityKey ?? "";
-
-  // Заголовок и подзаголовок зависят от того, где мы во времени.
-  let title: string;
-  let subtitle: string;
-  if (isBefore) {
-    title = `${daysRemaining} ${plural(daysRemaining, "день", "дня", "дней")} до вылета`;
-    subtitle = `Вылет ${dateRu(trip.settings.startDate)}${currentDay ? ` · ${currentDay.city}` : ""}`;
-  } else if (isAfter) {
-    title = trip.settings.title;
-    subtitle = `${totalDays} ${plural(totalDays, "день", "дня", "дней")} · ${trip.visitedPlaces} из ${trip.totalPlaces} мест · ${trip.totalPhotos} фото`;
-  } else {
-    title = currentDay?.title ?? `День ${trip.currentDayNumber}`;
-    subtitle = currentDay
-      ? `${currentDay.city}${currentDay.summary ? ` · ${currentDay.summary}` : ""}`
-      : "Город не указан";
-  }
+  const { phase, startKey, lastKey, countdown } = period;
+  const { title, totalDays } = trip.settings;
+  const dates = startKey === lastKey ? formatTripDate(startKey) : formatTripDate(startKey) + " – " + formatTripDate(lastKey);
+  const city = day?.city && day.city !== "Не задан" ? day.city : "";
+  const dayTitle = day?.title && day.title !== "День " + dayNumber ? day.title : "";
+  const status = phase === "before"
+    ? countdown + " " + plural(countdown, "день", "дня", "дней") + " до начала"
+    : phase === "after" ? (trip.trip?.status === "completed" ? "В архиве" : "Поездка завершена")
+    : "День " + dayNumber + " из " + totalDays;
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      className="relative overflow-hidden rounded-3xl p-5 sm:p-6 text-white shadow-xl"
-      style={{
-        background: `linear-gradient(135deg, ${currentDay?.accentColor ?? "#f97316"} 0%, #1c1917 100%)`,
-      }}
-    >
-      {/* Плавающий city-эмодзи + мягкое пятно света */}
-      {!reduceMotion && (
-        <motion.div
-          animate={{ y: [0, -12, 0], rotate: [0, 8, 0] }}
-          transition={{ duration: 6, repeat: Infinity, ease: "easeInOut" }}
-          className="absolute -top-8 -right-6 text-[140px] opacity-10 select-none leading-none"
-          aria-hidden="true"
-        >
-          {cityEmoji}
-        </motion.div>
-      )}
-      {reduceMotion && (
-        <div className="absolute -top-8 -right-6 text-[140px] opacity-10 select-none leading-none" aria-hidden="true">
-          {cityEmoji}
-        </div>
-      )}
-      <div className="absolute -bottom-12 -left-8 size-40 rounded-full opacity-10 blur-2xl bg-white" aria-hidden="true" />
-
-      <div className="relative">
-        {/* Статус · погода · даты (владельцу) */}
-        <div className="flex items-center gap-1.5 mb-3">
-          <div className="flex items-center gap-1.5 text-[10px] font-medium px-2 py-0.5 rounded-full bg-white/15 backdrop-blur">
-            {/* Даты прошли, а в архив не ушла — баннер сверху уже говорит «завершена»,
-                бейдж не должен ему противоречить «Планированием» */}
-            {status === "completed" || isAfter ? (
-              <><CheckCircle2 className="size-3" /> Завершена</>
-            ) : status === "active" ? (
-              <><Plane className="size-3" /> В пути</>
-            ) : (
-              <><Compass className="size-3" /> Планирование</>
-            )}
+    <section className="relative isolate overflow-hidden rounded-3xl bg-[#302629] text-white">
+      <Horizon />
+      <div className="relative px-4 pt-3 pb-4 sm:px-7 sm:py-5">
+        <div className="flex min-h-11 items-center gap-2 text-sm font-medium">
+          <div className="flex min-w-0 flex-1 flex-col items-start gap-x-4 gap-y-0.5 sm:flex-row sm:flex-wrap sm:items-center">
+            <span className="font-semibold text-orange-100">{status}</span>
+            <span className="inline-flex items-center gap-1.5 text-xs text-white/90 sm:text-sm">
+              <CalendarDays className="size-3.5 shrink-0" aria-hidden /> {dates}
+            </span>
+            {city && <span className="hidden min-w-0 items-center gap-1 sm:inline-flex"><MapPin className="size-4 shrink-0" aria-hidden /><span className="truncate">{city}</span></span>}
           </div>
-          <div className="ml-auto flex items-center gap-1">
-            <WeatherChip cityKey={currentCityKey} />
-            {isOwner && !showDates && (
-              <button
-                type="button"
-                onClick={() => setShowDates(true)}
-                className="size-11 rounded-xl bg-white/15 hover:bg-white/25 grid place-items-center transition-colors"
-                title="Изменить даты"
-                aria-label="Изменить даты"
-              >
-                <Pencil className="size-3.5" />
-              </button>
-            )}
-          </div>
+          {day?.cityKey && <WeatherChip cityKey={day.cityKey} />}
+          {canEditDates && !showDates && (
+            <button type="button" onClick={() => setShowDates(true)} title="Изменить даты" aria-label="Изменить даты"
+              className="grid size-11 shrink-0 place-items-center rounded-xl bg-black/35 text-white transition-colors hover:bg-black/50 focus-visible:outline-white">
+              <Pencil className="size-4" />
+            </button>
+          )}
         </div>
 
-        <p className="text-xs text-white/70 mb-1" aria-live="polite">
-          {greeting ? `${greeting.emoji} ${greeting.text}` : "\u00A0"}
-        </p>
-        <h1 className="text-2xl sm:text-3xl font-bold leading-tight">{title}</h1>
-        <p className="text-white/80 text-sm mt-1">{subtitle}</p>
-
-        {/* Прогресс: дни и места */}
-        <div className="mt-4 space-y-2">
-          <ProgressRow
-            label="Прогресс поездки"
-            value={trip.dayProgress}
-            right={isAfter ? `${totalDays} ${plural(totalDays, "день", "дня", "дней")} позади` : !isBefore && daysRemaining > 0 ? `осталось ${daysRemaining} дн.` : undefined}
-          />
-          <ProgressRow label="Мест посещено" value={trip.placeProgress} right={`${trip.visitedPlaces}/${trip.totalPlaces}`} />
+        <div className="pt-2 pb-4 sm:max-w-[66%] sm:pt-3">
+          <h1 className="text-[1.4rem] font-bold leading-[1.15] tracking-tight text-balance [overflow-wrap:anywhere] sm:text-[2rem]">
+            {dayTitle || title}
+          </h1>
+          {(city || day?.summary) && (
+            <p className="mt-1.5 max-w-xl text-[13px] leading-snug text-white/90 [overflow-wrap:anywhere] sm:text-sm">
+              {city && <span className="font-semibold sm:hidden">{city}{day?.summary && " · "}</span>}
+              {day?.summary}
+            </p>
+          )}
         </div>
-
-        {/* Пригласить друзей — код с Code теперь кнопка, а не мелкий текст в углу */}
-        {inviteCode && (
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new CustomEvent("triptrek-open-invite"))}
-            className="mt-4 w-full min-h-11 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur px-3 flex items-center justify-center gap-2 text-sm font-medium transition-colors active:scale-[0.98]"
-          >
-            <Users className="size-4" />
-            Позвать друзей
-            <span className="text-[11px] text-white/70">код · ссылка · QR</span>
-          </button>
-        )}
-
-        {showDates && isOwner && (
-          <DatesEditor
-            startStr={new Date(trip.settings.startDate).toISOString().slice(0, 10)}
-            endStr={trip.settings.endDate ? new Date(trip.settings.endDate).toISOString().slice(0, 10) : ""}
-            onDone={() => setShowDates(false)}
-          />
-        )}
+        <OverviewActions phase={phase} canInvite={canInvite} canEdit={canEdit} />
+        {showDates && canEditDates && <DatesEditor tripId={trip.settings.id} startStr={startKey} endStr={lastKey} onDone={() => setShowDates(false)} />}
       </div>
-    </motion.div>
+    </section>
   );
 }
 
-function ProgressRow({ label, value, right }: { label: string; value: number; right?: string }) {
+function OverviewActions({ phase, canEdit, canInvite }: Pick<DashboardHeroProps, "canInvite" | "canEdit"> & Pick<OverviewPeriod, "phase">) {
+  const { setActiveTab, setInfoView, openBudget, openQuickAdd } = useTripStore.getState();
+  const actions = {
+    checklist: { icon: ListChecks, label: "Чек-лист", run: () => { setInfoView("checklist"); setActiveTab("info"); } },
+    lodging: { icon: BedDouble, label: "Жильё", run: () => setActiveTab("lodging") },
+    invite: { icon: UserPlus, label: "Позвать", run: () => window.dispatchEvent(new CustomEvent("triptrek-open-invite")) },
+    budget: { icon: Wallet, label: phase === "after" ? "Расчёты" : "Бюджет", run: () => openBudget("summary") },
+    expense: { icon: WalletCards, label: "Трата", run: () => openQuickAdd("expense") },
+    photo: { icon: ImagePlus, label: "Фото", run: () => openQuickAdd("photo") },
+    gallery: { icon: Images, label: "Альбом", run: () => setActiveTab("gallery") },
+    journal: { icon: BookOpen, label: "Дневник", run: () => setActiveTab("journal") },
+    phrases: { icon: Languages, label: "Фразы", run: () => setActiveTab("phrases") },
+  };
   return (
-    <div>
-      <div className="flex items-center justify-between text-[11px] text-white/80 mb-0.5">
-        <span>{label}</span>
-        {right && <span>{right}</span>}
-      </div>
-      <div className="h-1.5 rounded-full bg-white/20 overflow-hidden">
-        <motion.div
-          initial={{ width: 0 }}
-          animate={{ width: `${value}%` }}
-          transition={{ duration: 0.8, ease: "easeOut" }}
-          className="h-full rounded-full bg-white"
-        />
-      </div>
+    <div role="group" aria-label="Действия в поездке" className="grid grid-cols-3 gap-1.5 sm:flex sm:gap-2">
+      {overviewActions(phase, canEdit, canInvite).map((id) => {
+        const { icon: Icon, label, run } = actions[id];
+        const title = id === "invite" ? "Позвать друзей" : id === "expense" ? "Добавить трату" : id === "photo" ? "Добавить фото" : label;
+        return (
+          <button type="button" key={id} onClick={run} data-overview-action={id} aria-label={title} title={title}
+            className="inline-flex min-h-11 items-center justify-center gap-1 rounded-xl border border-white/25 bg-black/30 px-0.5 text-xs font-semibold transition-colors hover:bg-black/50 focus-visible:outline-white sm:gap-2 sm:px-3 sm:text-sm">
+            <Icon className="hidden size-4 shrink-0 min-[360px]:block" aria-hidden />
+            <span>{(id === "expense" || id === "photo") && "+ "}{label}{id === "invite" && <span className="hidden sm:inline"> друзей</span>}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }
 
-/** Компактная погода: тап ведёт в раздел «Погода». Без города или при ошибке — не показываем. */
-function WeatherChip({ cityKey }: { cityKey: string }) {
-  const { setActiveTab } = useTripStore();
-  const { data: weather, isLoading } = useWeather(cityKey);
+// Обложка встроена в первый кадр. Общий пейзаж подходит любому маршруту и не требует загрузки фото.
+function Horizon() {
+  return (
+    <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
+      <div className="absolute inset-y-0 right-0 w-full bg-gradient-to-b from-[#c96e59] via-[#ffc182] to-[#da7252] sm:w-4/5">
+        <svg className="absolute inset-0 size-full" viewBox="0 0 760 260" preserveAspectRatio="xMaxYMid slice" fill="none">
+          <circle cx="599" cy="111" r="78" fill="#ffefae" opacity=".12" />
+          <circle cx="599" cy="111" r="56" fill="#ffefae" opacity=".2" />
+          <circle cx="599" cy="111" r="39" fill="#ffedb4" />
+          <path fill="#ffe1aa" opacity=".5" d="M383 74h133l-26-4-16 1-29-7-25 8Zm250-16h124l-13-3-19-1-20-5-25 5-23-1Z" />
+          <path fill="#e88f65" d="M0 65 351 128 436 89 485 101 535 128 569 120 622 140 670 104 699 115 760 71V177H0Z" />
+          <path fill="#bd6456" d="M0 120 297 64 377 119 414 105 458 127 497 122 564 148 627 158 678 128 701 130 760 102V184H0Z" />
+          <path fill="#864858" d="M0 153 319 95 406 115 465 151 514 155 570 172H0ZM600 172 662 155 701 144 760 112V183Z" />
+          <path fill="#eb9366" d="M0 173H760V260H0Z" />
+          <path stroke="#ffe0a2" strokeWidth="2" opacity=".9" d="M571 175h54m-40 5h33m-49 5h52m-31 6h25m-46 6h53m-37 6h49m-66 7h44m-27 7h38" />
+          <path fill="#553143" d="M0 82Q222 65 321 111T473 169L548 181 484 188 384 181H0ZM760 139 704 160 675 181 626 189 760 195Z" />
+          <path fill="#342736" d="M0 149 337 145 433 185 492 197 541 219 653 242 760 251V260H0ZM760 170 695 193 655 213 605 222 760 225Z" />
+          <path fill="#201e29" d="M419 260 555 242 611 231 700 206 760 195V260Z" />
+          {[{x:654,y:212,s:.65},{x:680,y:203,s:.95},{x:698,y:201,s:.8},{x:723,y:198,s:1.55},{x:748,y:202,s:1.25}].map(({x,y,s}) => (
+            <path key={x} transform={"translate(" + x + " " + y + ") scale(" + s + ")"} fill="#201e29" d="M-1 13v-17h-13l9-13h-6l8-12h-5l8-19 8 19H4l8 12H6l9 13H2v17Z" />
+          ))}
+          <path stroke="#633745" strokeWidth="2" strokeLinecap="round" d="M510 60q8-2 12 4 2-7 11-9m-45 33q6-2 9 2 2-5 8-7m34 6q6-2 9 3 2-5 7-6" />
+        </svg>
+      </div>
+      <div className="absolute inset-0 bg-[linear-gradient(90deg,#32252bf5_0%,#36232bbe_53%,#38232a77_100%),linear-gradient(0deg,#241a27cd,transparent_78%)] sm:bg-[linear-gradient(90deg,#302629_20%,#3b252cce_44%,#3b252c88_64%,transparent_80%),linear-gradient(0deg,#241a2750,transparent_65%)]" />
+    </div>
+  );
+}
 
-  if (!cityKey) return null;
-  if (isLoading) {
-    return <span className="size-11 rounded-xl bg-white/10 animate-pulse" aria-hidden="true" />;
-  }
+function WeatherChip({ cityKey }: { cityKey: string }) {
+  const setActiveTab = useTripStore((s) => s.setActiveTab);
+  const { data: weather } = useWeather(cityKey);
   if (!weather) return null;
   return (
     <button
       type="button"
       onClick={() => setActiveTab("weather")}
-      className="min-h-11 px-2.5 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur flex items-center gap-1 text-sm font-semibold transition-colors"
-      title={`${weather.label}, ${weather.city}`}
-      aria-label={`Погода ${weather.temperature}° — открыть раздел Погода`}
+      className="flex min-h-11 shrink-0 items-center gap-1 rounded-xl bg-black/40 px-2.5 text-sm font-semibold tabular-nums transition-colors hover:bg-black/55"
+      title={weather.label + ", " + weather.city}
+      aria-label={"Погода " + weather.temperature + "° — открыть раздел Погода"}
     >
-      <span aria-hidden="true">{weather.emoji}</span> {weather.temperature}°
+      <span aria-hidden>{weather.emoji}</span> {weather.temperature}°
     </button>
   );
 }

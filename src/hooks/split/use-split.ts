@@ -210,6 +210,18 @@ export interface PaymentForm {
   clientKey: string;
 }
 
+/** После потери ответа повторяем ту же операцию. Правка формы или новое открытие — новый перевод. */
+export function paymentForSubmit(data: Omit<PaymentForm, "clientKey">, previous: PaymentForm | null): PaymentForm {
+  if (
+    previous && previous.fromId === data.fromId && previous.toId === data.toId &&
+    previous.amountCents === data.amountCents && previous.paidOn === data.paidOn &&
+    previous.note === data.note && previous.expenseId === data.expenseId
+  ) return previous;
+  // Сервер хранит первые 100 символов ключа. Не включаем длинные id участников и реквизиты платежа.
+  const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return { ...data, clientKey: `pay-${id}` };
+}
+
 export function useSavePayment(groupId: string, myMemberId: string) {
   const qc = useQueryClient();
   const refresh = useRefresh(groupId);

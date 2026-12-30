@@ -1,12 +1,15 @@
 "use client";
 
-import { useTrip } from "@/hooks/use-trip";
-import { useHideOnScroll } from "@/hooks/use-hide-on-scroll";
-import { useTripStore } from "@/lib/trip-store";
+import { useHeaderDay } from "@/hooks/trip/use-header-day";
+import { useTrip, useCurrentTripId } from "@/hooks/use-trip";
+import { useTripStore, type TripTab } from "@/lib/trip-store";
 import { cn, haptic } from "@/lib/utils";
-import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
+import { AnimatePresence, useReducedMotion } from "framer-motion";
 import {
   LayoutDashboard,
+  ChevronLeft,
+  ChevronRight,
+  ListPlus,
   BedDouble,
   ListChecks,
   Map as MapIcon,
@@ -27,8 +30,7 @@ import {
   Sun,
   Monitor,
   Search,
-  ChevronLeft,
-  ChevronRight,
+  LayoutGrid,
   UserPlus,
   Share2,
   Crown,
@@ -39,24 +41,27 @@ import {
   CircleHelp,
   GraduationCap,
 } from "lucide-react";
-import { Fragment, useState, useEffect, useRef, useCallback, type ReactNode } from "react";
+import { memo, type ButtonHTMLAttributes, Fragment, useState, useEffect, useRef, useCallback, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { createPortal } from "react-dom";
+import { MobileBottomSheet } from "./mobile-bottom-sheet";
+import { closeThenNavigate } from "@/lib/back-stack";
+import { useDialogA11y } from "@/hooks/use-dialog-a11y";
+import { DashboardSkeleton } from "./dashboard/DashboardSkeleton";
 import { useTheme } from "next-themes";
 import { useAuth as useSession } from "@/hooks/use-auth";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { GlobalSearch } from "./global-search";
-import { TripSwitcher } from "./trip-switcher";
+import { TripListError, TripSwitcher, useTripList } from "./trip-switcher";
 import { NotificationsBell } from "./notifications-bell";
 import { PWAUpdateNotification } from "./pwa-update";
-import { TripInfoSheet } from "./trip-info-sheet";
-import { TripTourHost } from "./onboarding/tour-host";
-import { tourForTab } from "@/lib/onboarding";
+import { deferredSheet } from "./deferred-sheet";
+import { TripHelp } from "./onboarding/trip-help";
+import { toast } from "sonner";
 import { useTourStore } from "@/lib/tour-store";
-import { useAdminStats } from "@/hooks/use-admin-stats";
+import { useAdminFeedbackCount } from "@/hooks/use-admin-stats";
 import { useFeedbackUnread } from "@/hooks/use-feedback";
 import { startUploadQueue } from "@/lib/upload-queue/browser";
 import { FabUploadRing, UploadTray } from "./upload/UploadTray";
@@ -69,13 +74,14 @@ import { PullRefreshIndicator } from "./pull-refresh-indicator";
 // Оверлеи, открываемые действием юзера, грузим по требованию — в первичном
 // бандле им делать нечего (аудит 2026-09-13: qrcode/react в InviteFriends,
 // exifar-цепочка в QuickAddSheet и т.д.)
-const QuickAddSheet = dynamic(() => import("./quick-add").then((m) => m.QuickAddSheet), { ssr: false });
+const QuickAddSheet = deferredSheet("quick", () => import("./quick-add").then((m) => m.QuickAddSheet));
+const TripInfoSheet = deferredSheet("trip-info", () => import("./trip-info-sheet").then((m) => m.TripInfoSheet));
 const PremiumModal = dynamic(() => import("./premium-modal").then((m) => m.PremiumModal), { ssr: false });
 const InviteFriends = dynamic(() => import("./invite-friends").then((m) => m.InviteFriends), { ssr: false });
 const ShareCard = dynamic(() => import("./share-card").then((m) => m.ShareCard), { ssr: false });
 const FeedbackSheet = dynamic(() => import("./feedback/feedback-sheet").then((m) => m.FeedbackSheet), { ssr: false });
 
-// 15 вкладок в одной рейке читались как сплошная лента — группируем по смыслу,
+// Вкладки в одной рейке читались как сплошная лента — группируем по смыслу,
 // между группами рисуется тонкий разделитель (порядок нигде больше не используется).
 const TABS = [
   // Планирование
@@ -91,16 +97,16 @@ const TABS = [
   { key: "achievements", label: "Награды", icon: Trophy, group: "memories" },
   // В поездке
   { key: "food", label: "Еда", icon: UtensilsCrossed, group: "onroad" },
-  { key: "rest", label: "Chill", icon: Coffee, group: "onroad" },
+  { key: "rest", label: "Отдых", icon: Coffee, group: "onroad" },
   { key: "weather", label: "Погода", icon: CloudSun, group: "onroad" },
   { key: "phrases", label: "Фразы", icon: Languages, group: "onroad" },
-  { key: "ai", label: "AI", icon: Sparkles, group: "onroad" },
+  { key: "ai", label: "ИИ-помощник", icon: Sparkles, group: "onroad" },
   // Вместе
   { key: "board", label: "Чат", icon: MessagesSquare, group: "together" },
-  { key: "info", label: "Инфо", icon: Info, group: "together" },
+  { key: "info", label: "Справка", icon: Info, group: "together" },
 ] as const;
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({ children, onTabIntent }: { children: ReactNode; onTabIntent: (key: TripTab) => void }) {
   const router = useRouter();
   // Шит быстрого добавления в сторе: его открывают и тосты («Вернуть»), и плашка загрузки
   const quickOpen = useTripStore((s) => s.quickAddOpen);
@@ -127,21 +133,30 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [infoOpen, setInfoOpen] = useState(false);
   const { data: session } = useSession();
   useReportTimeZone(session?.user?.id);
-  const isPremium = (session?.user as { plan?: string } | undefined)?.plan === "premium";
+  const isPremium = !!session?.user?.isPremium;
+  const list = useTripList(session?.user?.id);
+  const tripId = useCurrentTripId();
+  const choosingTrip = !tripId && (!list.data || list.data.length > 0);
+  const listFailed = !list.data && (list.isError || list.isPaused);
   const isAdmin = session?.user?.isAdmin === true;
   // Бейдж новых отзывов для админа (неадминам эндпоинт недоступен — не опрашиваем)
-  const { data: adminStats } = useAdminStats(!!isAdmin);
-  const feedbackNew = isAdmin ? adminStats?.feedback.new ?? 0 : 0;
+  const { data: feedbackNew = 0 } = useAdminFeedbackCount(isAdmin);
   // Непрочитанные ответы на мои обращения: точка у «Обратной связи»
   const { data: feedbackUnread = 0 } = useFeedbackUnread(!!session?.user);
-  const { activeTab, setActiveTab } = useTripStore();
   // «?»: тур текущей вкладки (у каждой вкладки он есть); Центр обучения — из меню «Ещё» и «Первых шагов»
   const openTour = useTourStore((s) => s.openTour);
   const setCenterOpen = useTourStore((s) => s.setCenterOpen);
-  const openTabHelp = () => {
-    const def = tourForTab(activeTab);
-    if (def) openTour(def.id);
-    else setCenterOpen(true);
+  const openTabHelp = async () => {
+    const tab = useTripStore.getState().activeTab;
+    try {
+      const { tourForTab } = await import("@/lib/onboarding");
+      if (tab !== useTripStore.getState().activeTab) return;
+      const def = tourForTab(tab);
+      if (def) openTour(def.id);
+      else setCenterOpen(true);
+    } catch {
+      toast.error("Не удалось загрузить подсказки. Проверьте подключение и повторите.");
+    }
   };
   // Ссылка из пуша/уведомления «/?feedback=<id>»: открыть обращение и убрать параметр из адреса
   useEffect(() => {
@@ -152,26 +167,18 @@ export function AppShell({ children }: { children: ReactNode }) {
     url.searchParams.delete("feedback");
     window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
   }, [openFeedback]);
-  const { data: trip, isLoading: tripLoading } = useTrip();
+  const summary = useTrip();
+  const tripLoading = summary.isLoading;
+  const denied = summary.error && "status" in summary.error && [401, 403, 404].includes(Number(summary.error.status));
+  const trip = denied ? undefined : summary.data;
   // Приглашать могут все участники, пока владелец не ограничил это в «О поездке»
   const myRole = trip?.participants.find(
     (p) => p.id === (session?.user as { id?: string } | undefined)?.id
   )?.role;
-  const canInvite = myRole === "owner" || trip?.settings.allowMemberInvites !== false;
+  const canInvite = !!trip && !!myRole && (myRole === "owner" || trip.settings.allowMemberInvites !== false);
   // Зритель — read-only: FAB быстрых добавлений ему не нужен (API всё равно 403)
-  const isViewer = myRole === "viewer";
-  // На «Бюджете» FAB работает на вкладку: сразу полная форма траты (быстрая не умеет «кто заплатил»)
-  // и прячется при листании вниз, потому что суммы там стоят у правого края, ровно под ним
-  const onBudgetTab = activeTab === "budget";
-  // Без загруженной поездки форме вкладки не на что опираться: «+» работает как везде
-  const fabOpensBudget = onBudgetTab && !!trip;
-  const setBudgetAddOpen = useTripStore((s) => s.setBudgetAddOpen);
-  const fabHidden = useHideOnScroll(onBudgetTab);
-  const tabScrollRef = useRef<HTMLDivElement>(null);
+  const canEdit = myRole === "owner" || myRole === "member";
   const headerRef = useRef<HTMLElement>(null);
-  const [showLeftArrow, setShowLeftArrow] = useState(false);
-  const [showRightArrow, setShowRightArrow] = useState(false);
-
   useWebSocket(trip?.settings.tripId || "");
 
   // Фоновая очередь загрузки фото: поднимается с входом пользователя, доотправляет то, что не
@@ -195,55 +202,6 @@ export function AppShell({ children }: { children: ReactNode }) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-
-  // Стрелки рейки табов: rAF-троттлинг + запись только при изменении.
-  // Прямой setState на каждый scroll-файт перерисовывал шапку на каждый кадр
-  // smooth-скролла (аудит 2026-10-02).
-  const tabScrollRaf = useRef(0);
-  const handleTabScroll = () => {
-    if (tabScrollRaf.current) return;
-    tabScrollRaf.current = requestAnimationFrame(() => {
-      tabScrollRaf.current = 0;
-      const el = tabScrollRef.current;
-      if (!el) return;
-      const left = el.scrollLeft > 10;
-      const right = el.scrollLeft < el.scrollWidth - el.clientWidth - 10;
-      setShowLeftArrow((v) => (v === left ? v : left));
-      setShowRightArrow((v) => (v === right ? v : right));
-    });
-  };
-
-  /** Keep active tab fully visible / centered in the chip rail. */
-  const scrollActiveTabIntoView = (behavior: ScrollBehavior = "smooth") => {
-    const rail = tabScrollRef.current;
-    if (!rail) return;
-    const btn = rail.querySelector<HTMLElement>(`[data-tab="${activeTab}"]`);
-    if (!btn) return;
-
-    const railRect = rail.getBoundingClientRect();
-    const btnRect = btn.getBoundingClientRect();
-    const btnCenter = btnRect.left + btnRect.width / 2;
-    const railCenter = railRect.left + railRect.width / 2;
-    const delta = btnCenter - railCenter;
-    if (Math.abs(delta) < 4) {
-      handleTabScroll();
-      return;
-    }
-    rail.scrollBy({ left: delta, behavior });
-    // arrows after scroll settles a bit
-    window.setTimeout(handleTabScroll, behavior === "smooth" ? 280 : 0);
-  };
-
-  useEffect(() => {
-    handleTabScroll();
-  }, []);
-
-  useEffect(() => {
-    // After tab change (click or store), bring the pill into view
-    const id = window.requestAnimationFrame(() => scrollActiveTabIntoView("smooth"));
-    return () => window.cancelAnimationFrame(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when active tab changes
-  }, [activeTab]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -269,16 +227,18 @@ export function AppShell({ children }: { children: ReactNode }) {
   const startLine = trip
     ? `Старт ${formatTripDate(trip.settings.startDate)}`
     : null;
+  const shownDay = useHeaderDay(trip);
+  const shownCity = trip?.days.find(d => d.dayNumber === shownDay)?.city;
   const dayLine = trip
-    ? trip.currentDayNumber < 1
+    ? shownDay < 1
       ? startLine
-      : `День ${trip.currentDayNumber}/${trip.settings.totalDays}${trip.days.find((d) => d.dayNumber === trip.currentDayNumber)?.city ? ` · ${trip.days.find((d) => d.dayNumber === trip.currentDayNumber)?.city}` : ""}`
-    : tripLoading
-      ? "загрузка…"
+      : `День ${shownDay}/${trip.settings.totalDays}${shownCity ? ` · ${shownCity}` : ""}`
+    : tripLoading || choosingTrip
+      ? listFailed ? "нет связи" : "загрузка…"
       : "нет активной поездки";
 
   return (
-    <div className="min-h-dvh flex flex-col bg-background relative">
+    <div className="trip-shell min-h-dvh flex flex-col bg-background relative">
       <div
         className="fixed inset-0 pointer-events-none opacity-[0.03]"
         style={{
@@ -287,85 +247,34 @@ export function AppShell({ children }: { children: ReactNode }) {
         }}
       />
 
-      <header ref={headerRef} className="sticky top-0 z-40 glass-strong border-b border-border/80 pt-safe">
+      <header ref={headerRef} className="sticky top-0 z-40 bg-card border-b border-border/80 pt-safe">
         <div className="mx-auto max-w-7xl px-3 sm:px-4 h-14 flex items-center gap-1.5 sm:gap-3">
-          <div className="flex items-center gap-2 min-w-0 shrink-0">
-            <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              className="size-9 sm:size-8 rounded-xl bg-gradient-to-br from-orange-500 via-rose-500 to-violet-500 grid place-items-center text-white font-bold text-sm shadow-lg shadow-orange-500/20 shrink-0"
-            >
-              T
-            </motion.div>
-            <div className="hidden sm:block min-w-0 max-w-[28vw] sm:max-w-none">
-              <div className="font-bold text-sm leading-tight truncate">TripTrek</div>
-              <div className="text-[10px] text-muted-foreground leading-tight truncate">{dayLine}</div>
+          <div className="hidden min-[440px]:flex items-center gap-2 shrink-0">
+            <div className="size-9 rounded-xl bg-[url('/icon-192.png')] bg-cover" aria-hidden />
+            <div className="hidden lg:block">
+              <div className="font-bold text-base leading-tight">TripTrek</div>
+              <div className="max-w-48 text-xs text-muted-foreground truncate">{dayLine}</div>
             </div>
           </div>
 
-          <div className="flex-1 min-w-0 flex justify-center sm:justify-end">
-            <TripSwitcher />
+          <div className="flex-1 min-w-0 flex justify-start">
+            <TripSwitcher list={list} />
           </div>
 
-          {/* Desktop: full actions */}
-          <div className="hidden sm:flex items-center gap-2">
-            {/* «Сочтёмся» — отдельный раздел повседневных трат друзей, не вкладка поездки (ADR-0009) */}
-            <Link
-              href="/split"
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-border bg-secondary text-xs font-medium hover:bg-accent transition-colors shrink-0"
-            >
-              <Wallet className="size-3.5 text-emerald-500" aria-hidden /> Сочтёмся
+          <div className="flex items-center gap-0.5 sm:gap-1">
+            <Link href="/split" className="hidden md:inline-flex items-center gap-2 min-h-11 px-3 rounded-xl text-sm font-medium hover:bg-accent transition-colors">
+              <Wallet className="size-4 text-emerald-500" aria-hidden /> Сочтёмся
             </Link>
-            <HeaderIconBtn
-              onClick={() => setPremiumOpen(true)}
-              label="Premium"
-              className={
-                isPremium
-                  ? "bg-gradient-to-br from-amber-500 to-orange-500 text-white border-amber-400/30"
-                  : undefined
-              }
-            >
-              <Crown className="size-4" />
-            </HeaderIconBtn>
             {canInvite && (
-              <HeaderIconBtn onClick={() => setInviteOpen(true)} label="Пригласить друзей">
-                <UserPlus className="size-4" />
-              </HeaderIconBtn>
+              <button type="button" onClick={() => setInviteOpen(true)} className="hidden lg:inline-flex items-center gap-2 min-h-11 px-3 rounded-xl text-sm font-medium hover:bg-accent transition-colors">
+                <UserPlus className="size-4" aria-hidden /> Пригласить друзей
+              </button>
             )}
-            <HeaderIconBtn onClick={() => setInfoOpen(true)} label="О поездке">
-              <Info className="size-4" />
-            </HeaderIconBtn>
-            <HeaderIconBtn onClick={() => setShareOpen(true)} label="Карточка поездки">
-              <Share2 className="size-4" />
-            </HeaderIconBtn>
-            <HeaderIconBtn onClick={() => setSearchOpen(true)} label="Поиск">
-              <Search className="size-4" />
-            </HeaderIconBtn>
-            <HeaderIconBtn onClick={openTabHelp} label="Подсказки раздела">
-              <CircleHelp className="size-4" />
-            </HeaderIconBtn>
-            <div className="relative">
-              <HeaderIconBtn onClick={() => openFeedback()} label="Обратная связь">
-                <MessageSquarePlus className="size-4" />
-              </HeaderIconBtn>
-              {feedbackUnread > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background pointer-events-none" aria-hidden />
-              )}
-            </div>
-            <NotificationsBell authed={!!session?.user} />
-            {isAdmin && (
-              <HeaderIconBtn onClick={() => router.push("/admin")} label="Админ-панель">
-                <Shield className="size-4" />
-              </HeaderIconBtn>
-            )}
-            <ThemeToggle />
-            <ParticipantAvatars />
-          </div>
-
-          {/* Mobile: search + more + avatar */}
-          <div className="flex sm:hidden items-center gap-1">
             <HeaderIconBtn onClick={() => setSearchOpen(true)} label="Поиск" large>
               <Search className="size-5" />
+            </HeaderIconBtn>
+            <HeaderIconBtn onClick={openTabHelp} label="Подсказки раздела" className="hidden md:grid" large>
+              <CircleHelp className="size-5" />
             </HeaderIconBtn>
             <NotificationsBell authed={!!session?.user} large />
             <div className="relative">
@@ -386,211 +295,302 @@ export function AppShell({ children }: { children: ReactNode }) {
                   aria-hidden
                 />
               )}
-              <AnimatePresence>
-                {moreOpen && (
-                  <MobileMoreSheet
-                    isPremium={!!isPremium}
-                    isAdmin={isAdmin}
-                    feedbackNew={feedbackNew}
-                    feedbackUnread={feedbackUnread}
-                    canInvite={canInvite}
-                    onClose={() => setMoreOpen(false)}
-                    onPremium={() => setPremiumOpen(true)}
-                    onInvite={() => setInviteOpen(true)}
-                    onShare={() => setShareOpen(true)}
-                    onReportBug={() => openFeedback()}
-                    onAdmin={() => router.push("/admin")}
-                    onTripInfo={() => setInfoOpen(true)}
-                    onSplit={() => router.push("/split")}
-                    onTabHelp={openTabHelp}
-                    onTourCenter={() => setCenterOpen(true)}
-                  />
-                )}
-              </AnimatePresence>
+              <MobileMoreSheet open={moreOpen}
+                isPremium={!!isPremium}
+                isAdmin={isAdmin}
+                feedbackNew={feedbackNew}
+                feedbackUnread={feedbackUnread}
+                canInvite={canInvite}
+                onClose={() => setMoreOpen(false)}
+                onPremium={() => setPremiumOpen(true)}
+                onInvite={() => setInviteOpen(true)}
+                onShare={() => setShareOpen(true)}
+                onReportBug={() => openFeedback()}
+                onAdmin={() => router.push("/admin")}
+                onTripInfo={() => setInfoOpen(true)}
+                onSplit={() => router.push("/split")}
+                onTabHelp={openTabHelp}
+                onTourCenter={() => setCenterOpen(true)}
+              />
             </div>
             <ParticipantAvatars large />
           </div>
         </div>
 
-        <nav className="mx-auto max-w-7xl px-2 sm:px-4 pb-1.5 relative">
-          <div
-            className="flex gap-1 overflow-x-auto no-scrollbar chip-snap scroll-smooth"
-            ref={tabScrollRef}
-            onScroll={handleTabScroll}
-          >
-            {TABS.map((t, i) => {
-              const Icon = t.icon;
-              const active = activeTab === t.key;
-              const badge = getTabBadge(t.key, trip);
-              const startsGroup = i > 0 && TABS[i - 1].group !== t.group;
-              return (
-                <Fragment key={t.key}>
-                {startsGroup && (
-                  <span aria-hidden="true" className="shrink-0 self-center w-px h-5 mx-1 bg-border" />
-                )}
-                <button
-                  type="button"
-                  data-tab={t.key}
-                  onClick={() => {
-                    if (activeTab !== t.key) {
-                      haptic(10);
-                      setActiveTab(t.key);
-                    }
-                  }}
-                  className={cn(
-                    // transition-colors, не transition-all: чипы скроллятся в рейке,
-                    // и all тянет за собой layout-свойства — дешевле красить цвет,
-                    // а scale нажатия оставить мгновенным
-                    "relative flex items-center gap-1.5 px-3 min-h-11 rounded-xl text-sm font-medium whitespace-nowrap transition-colors duration-200 active:scale-95 shrink-0",
-                    active
-                      ? "text-primary-foreground"
-                      : "text-muted-foreground hover:text-foreground hover:bg-accent/60"
-                  )}
-                >
-                  {active && (
-                    <motion.div
-                      layoutId="tab-bg"
-                      className="absolute inset-0 rounded-xl bg-primary shadow-md shadow-primary/30"
-                      transition={{ type: "spring", stiffness: 400, damping: 32 }}
-                    />
-                  )}
-                  <Icon className={cn("size-4 relative z-10", active && "scale-110")} />
-                  <span className="relative z-10">{t.label}</span>
-                  {badge !== null && (
-                    <span
-                      className={cn(
-                        "relative z-10 ml-0.5 min-w-4 h-4 px-1 rounded-full text-[10px] font-bold grid place-items-center",
-                        active ? "bg-white/25 text-white" : "bg-primary/15 text-primary"
-                      )}
-                    >
-                      {badge}
-                    </span>
-                  )}
-                </button>
-                </Fragment>
-              );
-            })}
-          </div>
-          {showLeftArrow && (
-            <>
-              <div className="pointer-events-none absolute left-0 top-0 bottom-1.5 w-12 bg-gradient-to-r from-background via-background/80 to-transparent z-10" />
-              <button
-                onClick={() => tabScrollRef.current?.scrollBy({ left: -200, behavior: "smooth" })}
-                className="absolute left-0 top-1/2 -translate-y-1/2 z-20 hidden sm:grid size-11 rounded-full bg-primary/90 backdrop-blur text-primary-foreground shadow-lg place-items-center active:scale-90"
-                aria-label="Влево"
-              >
-                <ChevronLeft className="size-5" />
-              </button>
-            </>
-          )}
-          {showRightArrow && (
-            <>
-              <div className="pointer-events-none absolute right-0 top-0 bottom-1.5 w-12 bg-gradient-to-l from-background via-background/80 to-transparent z-10" />
-              <button
-                onClick={() => tabScrollRef.current?.scrollBy({ left: 200, behavior: "smooth" })}
-                className="absolute right-0 top-1/2 -translate-y-1/2 z-20 hidden sm:grid size-11 rounded-full bg-primary/90 backdrop-blur text-primary-foreground shadow-lg place-items-center active:scale-90"
-                aria-label="Вправо"
-              >
-                <ChevronRight className="size-5" />
-              </button>
-            </>
-          )}
-        </nav>
+        <TripNavigation trip={trip} canEdit={canEdit} onTabIntent={onTabIntent} />
       </header>
 
       {/* PTR-пилюля: между шапкой и контентом, поверх — fixed и pointer-events-none */}
       <PullRefreshIndicator phase={phase} distance={distance} />
 
-      <main className="flex-1 mx-auto w-full max-w-7xl px-3 sm:px-4 py-4 pb-28 sm:pb-10 relative z-0 safe-bottom">
-        {children}
+      <main className="flex-1 mx-auto w-full max-w-7xl px-3 sm:px-4 py-4 pb-8 sm:pb-10 relative z-0">
+        {denied ? (
+          <div className="space-y-3 py-12 text-center" role="alert">
+            <h1 className="text-xl font-semibold">Поездка недоступна</h1>
+            <p className="text-sm text-muted-foreground">Проверьте доступ или выберите другую поездку.</p>
+            <button type="button" className="min-h-11 rounded-xl bg-primary px-4 font-medium text-primary-foreground"
+              onClick={() => { void summary.refetch(); void list.refetch(); }}>Повторить</button>
+          </div>
+        ) : choosingTrip
+          ? listFailed ? <TripListError retry={() => void list.refetch()} /> : <DashboardSkeleton />
+          : children}
       </main>
 
-      {!isViewer && (
-      <motion.button
-        onClick={() => (fabOpensBudget ? setBudgetAddOpen(true) : setQuickOpen(true))}
-        // Прогрев чанка PhotoForm (exifr ~100 KB) на касании — к моменту открытия
-        // шита форма уже готова, первый FAB-тап не платит за загрузку (аудит 2026-10-06)
-        onPointerDown={() => {
-          void import("./quick-add/PhotoForm");
-          void import("exifr");
-        }}
-        initial={false}
-        animate={{ y: fabHidden ? 112 : 0, opacity: fabHidden ? 0 : 1 }}
-        transition={{ duration: 0.2, ease: "easeOut" }}
-        whileTap={{ scale: 0.88 }}
-        whileHover={{ scale: 1.06 }}
-        className={cn(
-          "fixed z-40 size-16 sm:size-14 rounded-full bg-gradient-to-br from-orange-500 to-rose-500 text-white shadow-2xl shadow-orange-500/40 grid place-items-center border-2 border-white/20 right-4 sm:right-6",
-          fabHidden && "pointer-events-none"
-        )}
-        style={{ bottom: "calc(1.25rem + env(safe-area-inset-bottom, 0px))" }}
-        tabIndex={fabHidden ? -1 : undefined}
-        aria-hidden={fabHidden || undefined}
-        aria-label={fabOpensBudget ? "Добавить трату" : "Быстрое добавление"}
-      >
-        {/* Хало живёт только при полной анимации: бесконечный пульс при reduced motion не нужен */}
-        <FabHalo />
-        <FabUploadRing />
-        <Plus className="size-8 sm:size-7 relative z-10" strokeWidth={2.5} />
-      </motion.button>
+      {!tripLoading && !choosingTrip && (
+        <footer className="mt-auto border-t border-border bg-card/30 pb-safe">
+          <div className="mx-auto max-w-7xl px-4 py-3 flex items-center justify-center gap-2 text-[11px] text-muted-foreground">
+            <span className="font-medium">TripTrek</span>
+            {trip ? (
+              <>
+                <span className="opacity-40">·</span>
+                <span className="truncate max-w-[60vw]">{trip.settings.title}</span>
+                <span className="opacity-40">·</span>
+                <span>{trip.settings.totalDays} дн.</span>
+              </>
+            ) : (
+              <>
+                <span className="opacity-40">·</span>
+                <span>планируй путешествия легко</span>
+              </>
+            )}
+          </div>
+        </footer>
       )}
 
-      <footer className="mt-auto border-t border-border bg-card/30 pb-safe">
-        <div className="mx-auto max-w-7xl px-4 py-3 flex items-center justify-center gap-2 text-[11px] text-muted-foreground">
-          <span className="font-medium">TripTrek</span>
-          {trip ? (
-            <>
-              <span className="opacity-40">·</span>
-              <span className="truncate max-w-[60vw]">{trip.settings.title}</span>
-              <span className="opacity-40">·</span>
-              <span>{trip.settings.totalDays} дн.</span>
-            </>
-          ) : (
-            <>
-              <span className="opacity-40">·</span>
-              <span>планируй путешествия легко</span>
-            </>
-          )}
-        </div>
-      </footer>
-
-      {/* Всегда смонтирован: условный рендер убивал exit-анимацию и перемонтировал
-          формы на каждом открытии (аудит 2026-10-06) */}
-      <QuickAddSheet open={quickOpen} onOpenChange={setQuickOpen} />
+      {/* После первого открытия не размонтируем форму до завершения анимации. */}
+      {canEdit && <QuickAddSheet key={tripId} open={quickOpen} onOpenChange={setQuickOpen} />}
       <UploadTray />
-      <GlobalSearch open={searchOpen} onOpenChange={setSearchOpen} />
-      {inviteOpen && <InviteFriends open onOpenChange={setInviteOpen} />}
+      <GlobalSearch key={`${sessionUserId}:${tripId}`} open={searchOpen} onOpenChange={setSearchOpen} />
+      <AnimatePresence>{inviteOpen && <InviteFriends key="invite" open onOpenChange={setInviteOpen} />}</AnimatePresence>
       <TripInfoSheet
+        key={tripId}
         open={infoOpen}
         onOpenChange={setInfoOpen}
         onInvite={() => setInviteOpen(true)}
         onShare={() => setShareOpen(true)}
       />
-      {shareOpen && <ShareCard open onOpenChange={setShareOpen} />}
-      {premiumOpen && <PremiumModal open onOpenChange={setPremiumOpen} />}
-      {feedbackOpen && <FeedbackSheet key={feedbackId ?? "new"} open initialId={feedbackId} onOpenChange={setFeedbackOpen} />}
+      <AnimatePresence>
+        {shareOpen && <ShareCard key="share" open onOpenChange={setShareOpen} />}
+        {premiumOpen && <PremiumModal key="premium" open onOpenChange={setPremiumOpen} />}
+        {feedbackOpen && <FeedbackSheet key={feedbackId ?? "new"} open initialId={feedbackId} onOpenChange={setFeedbackOpen} />}
+      </AnimatePresence>
       {/* Обучение: знакомство при первом входе, туры вкладок, Центр обучения */}
-      <TripTourHost />
+      {!denied && !choosingTrip && (
+        <TripHelp key={sessionUserId} auto={!session?.user?.onboardingState?.hintsOff && (!tripId || !!trip)} />
+      )}
       <PWAUpdateNotification />
     </div>
   );
 }
 
-/** Пульсирующее хало FAB — отдельным компонентом, чтобы уважать reduced motion */
-function FabHalo() {
-  const reduceMotion = useReducedMotion();
-  if (reduceMotion) return null;
-  return (
-    <motion.div
-      className="absolute inset-0 rounded-full bg-orange-500"
-      animate={{ scale: [1, 1.4], opacity: [0.4, 0] }}
-      transition={{ duration: 2, repeat: Infinity, ease: "easeOut" }}
-    />
-  );
-}
+type Intent = (key: TripTab) => void;
 
-/** Мобильное меню «Ещё»: bottom sheet с крупными зонами касания и переключателем темы */
+// На переключение реагируют полоса разделов и сам экран. Колокольчик,
+// список поездок и формы не зависят от выбранного раздела.
+const TripNavigation = memo(function TripNavigation({ trip, canEdit, onTabIntent }: {
+  trip: ReturnType<typeof useTrip>["data"];
+  canEdit: boolean;
+  onTabIntent: Intent;
+}) {
+  // Наведение мышью и клавиатура дают фору до нажатия. Перелистывание
+  // ленты на сенсорном экране не должно загружать все вкладки под пальцем.
+  const intentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelIntent = useCallback(() => {
+    if (intentTimer.current) clearTimeout(intentTimer.current);
+  }, []);
+  useEffect(() => cancelIntent, [cancelIntent]);
+  const prepare = useCallback((key: TripTab) => ({
+    onPointerEnter: (event: React.PointerEvent) => {
+      if (event.pointerType !== "mouse" || event.buttons !== 0) return;
+      cancelIntent();
+      intentTimer.current = setTimeout(() => onTabIntent(key), 90);
+    },
+    onPointerLeave: cancelIntent,
+    onFocus: (event: React.FocusEvent) => {
+      if (event.currentTarget.matches(":focus-visible")) onTabIntent(key);
+    },
+    onPointerDown: () => { cancelIntent(); onTabIntent(key); },
+  }), [cancelIntent, onTabIntent]);
+  const [sectionsOpen, setSectionsOpen] = useState(false);
+  const sectionsRef = useDialogA11y(sectionsOpen, () => setSectionsOpen(false));
+  const reduceMotion = useReducedMotion();
+  const activeTab = useTripStore((s) => s.activeTab);
+  const setActiveTab = useTripStore((s) => s.setActiveTab);
+  const summaryLoaded = !!trip;
+  const setQuickOpen = useTripStore((s) => s.setQuickAddOpen);
+  // На «Бюджете» FAB работает на вкладку: сразу полная форма траты (быстрая не умеет «кто заплатил»)
+  const onBudgetTab = activeTab === "budget";
+  // Без загруженной поездки форме вкладки не на что опираться: «+» работает как везде
+  const fabOpensBudget = onBudgetTab && !!trip;
+  const setBudgetAddOpen = useTripStore((s) => s.setBudgetAddOpen);
+  const tabScrollRef = useRef<HTMLDivElement>(null);
+  const scrollTabs = (direction: 1 | -1) => {
+    const rail = tabScrollRef.current;
+    if (rail) rail.scrollBy({ left: direction * rail.clientWidth * 0.75, behavior: reduceMotion ? "instant" : "smooth" });
+  };
+
+  // Не увозим уже видимую кнопку из-под пальца. При открытии через меню
+  // или из карточки прокручиваем только саму рейку, не всю страницу.
+  useEffect(() => {
+    const rail = tabScrollRef.current;
+    if (!rail) return;
+    const reveal = () => {
+      const btn = rail.querySelector<HTMLElement>('[aria-current="page"]');
+      if (!btn) return;
+      const r = rail.getBoundingClientRect();
+      const b = btn.getBoundingClientRect();
+      if (b.left >= r.left && b.right <= r.right - 8) return;
+      rail.scrollBy({ left: b.left + b.width / 2 - r.left - r.width / 2, behavior: reduceMotion ? "instant" : "smooth" });
+    };
+    // Маска и стрелки меняются без перерисовки содержимого при каждом движении.
+    const edges = () => {
+      const nav = rail.parentElement;
+      if (!nav) return;
+      nav.toggleAttribute("data-start", rail.scrollLeft <= 1);
+      nav.toggleAttribute("data-end", rail.scrollLeft + rail.clientWidth >= rail.scrollWidth - 1);
+    };
+    const id = requestAnimationFrame(() => { reveal(); edges(); });
+    const resize = new ResizeObserver(edges);
+    resize.observe(rail);
+    rail.addEventListener("scroll", edges, { passive: true });
+    window.addEventListener("resize", reveal);
+    return () => {
+      cancelAnimationFrame(id);
+      resize.disconnect();
+      rail.removeEventListener("scroll", edges);
+      window.removeEventListener("resize", reveal);
+    };
+  }, [activeTab, reduceMotion, summaryLoaded]);
+
+  return (
+    <>
+      <nav aria-label="Разделы поездки" className="trip-nav mx-auto max-w-7xl px-2 sm:px-4 pb-1.5 relative flex gap-1 items-center">
+        <button type="button" className="rail-prev hidden lg:grid place-items-center h-11 w-8 shrink-0 rounded-lg text-muted-foreground hover:bg-accent"
+          aria-label="Предыдущие разделы" onClick={() => scrollTabs(-1)}>
+          <ChevronLeft className="size-5" />
+        </button>
+        <div
+          className="trip-rail flex flex-1 min-w-0 gap-1 overflow-x-auto no-scrollbar pr-1"
+          ref={tabScrollRef}
+        >
+          {TABS.map((t, i) => {
+            return (
+              <Fragment key={t.key}>
+                {i > 0 && TABS[i - 1].group !== t.group && (
+                  <span aria-hidden="true" className="shrink-0 self-center w-px h-5 mx-1 bg-border" />
+                )}
+                <TabButton t={t} active={activeTab === t.key} badge={getTabBadge(t.key, trip)}
+                  prepare={prepare} reduceMotion={!!reduceMotion} />
+              </Fragment>
+            );
+          })}
+        </div>
+        <button type="button" className="rail-next hidden lg:grid place-items-center h-11 w-8 shrink-0 rounded-lg text-muted-foreground hover:bg-accent"
+          aria-label="Следующие разделы" onClick={() => scrollTabs(1)}>
+          <ChevronRight className="size-5" />
+        </button>
+        <button type="button" title="Все разделы" aria-label="Все разделы" aria-expanded={sectionsOpen} aria-haspopup="dialog"
+          onClick={() => setSectionsOpen(true)}
+          data-active={!(["dashboard", "itinerary", "map"] as TripTab[]).includes(activeTab)}
+          className="dock-all shrink-0 flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-xl bg-secondary sm:px-3 text-sm font-medium hover:bg-accent">
+          <LayoutGrid className="size-5" aria-hidden />
+          <span className="hidden sm:inline">Все разделы</span>
+          <span className="dock-label" aria-hidden>Разделы</span>
+        </button>
+        {/* Рядом с разделами кнопка всегда доступна и не перекрывает
+            маршрут, суммы и кнопки в правом нижнем углу. */}
+        {trip && canEdit && (
+          <button type="button"
+            onClick={() => (fabOpensBudget ? setBudgetAddOpen(true) : setQuickOpen(true))}
+            onPointerDown={() => {
+              if (fabOpensBudget) return;
+              void import("./quick-add").catch(() => undefined);
+              void import("./quick-add/PhotoForm").catch(() => undefined);
+              void import("exifr").catch(() => undefined);
+            }}
+            className="dock-add relative grid size-11 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 active:scale-95"
+            title={fabOpensBudget ? "Добавить трату" : "Добавить фото, трату или заметку"}
+            aria-label={fabOpensBudget ? "Добавить трату" : "Быстрое добавление"}
+            aria-haspopup="dialog"
+          >
+            <FabUploadRing />
+            {activeTab === "map" ? <ListPlus className="size-6" /> : <Plus className="size-6" strokeWidth={2.5} />}
+          </button>
+        )}
+      </nav>
+      <MobileBottomSheet open={sectionsOpen} onOpenChange={setSectionsOpen} panelRef={sectionsRef}
+        role="dialog" ariaLabel="Все разделы" title="Все разделы" maxWidthClass="sm:max-w-xl" contentClassName="space-y-4">
+        {([["plan", "План поездки"], ["together", "Общение и справка"], ["onroad", "В пути"], ["memories", "Впечатления"]] as const).map(([group, title]) => (
+          <section key={group}>
+            <h3 className="mb-1 px-2 text-xs font-semibold text-muted-foreground">{title}</h3>
+            <div className="grid grid-cols-2 gap-1 sm:grid-cols-3">
+              {TABS.filter((tab) => tab.group === group).map(({ key, label, icon: Icon }) => (
+                <button key={key} type="button" aria-current={key === activeTab ? "page" : undefined}
+                  {...prepare(key)}
+                  onClick={() => closeThenNavigate(true, () => setSectionsOpen(false), () => setActiveTab(key, true))}
+                  className={cn("flex items-center gap-2 rounded-xl px-2 min-h-11 text-sm font-medium text-left hover:bg-accent", key === activeTab && "bg-primary/10 text-primary")}>
+                  <Icon aria-hidden className="size-4 shrink-0" />
+                  {label}
+                </button>
+              ))}
+            </div>
+          </section>
+        ))}
+      </MobileBottomSheet>
+    </>
+  );
+});
+
+const TabButton = memo(function TabButton({ t, active, badge, prepare, reduceMotion }: {
+  t: (typeof TABS)[number];
+  active: boolean;
+  badge: number | null;
+  prepare: (key: TripTab) => ButtonHTMLAttributes<HTMLButtonElement>;
+  reduceMotion: boolean;
+}) {
+  const Icon = t.icon;
+  return (
+    <button
+      type="button"
+      data-tab={t.key}
+      {...prepare(t.key)}
+      aria-current={active ? "page" : undefined}
+      onClick={() => {
+        if (!active) {
+          haptic(10);
+          useTripStore.getState().setActiveTab(t.key, true);
+        } else {
+          window.scrollTo({ top: 0, behavior: reduceMotion ? "instant" : "smooth" });
+        }
+      }}
+      className={cn(
+        // transition-colors, не transition-all: чипы скроллятся в рейке,
+        // и all тянет за собой layout-свойства — дешевле красить цвет,
+        // а scale нажатия оставить мгновенным
+        "relative flex items-center gap-1.5 px-2 sm:px-3 min-h-11 rounded-xl text-sm font-medium whitespace-nowrap transition-colors duration-100 active:scale-95 shrink-0",
+        active
+          ? "bg-primary text-primary-foreground"
+          : "text-muted-foreground hover:text-foreground hover:bg-accent/60"
+      )}
+    >
+      <Icon className={cn("size-4 relative z-10", active && "scale-110")} />
+      <span className="relative z-10">{t.label}</span>
+      {badge !== null && (
+        <span
+          className={cn(
+            "relative z-10 ml-0.5 min-w-4 h-4 px-1 rounded-full text-[10px] font-bold grid place-items-center",
+            active ? "bg-black/10 text-primary-foreground" : "bg-primary/15 text-primary"
+          )}
+        >
+          {badge}
+        </span>
+      )}
+    </button>
+  );
+});
+
 function MobileMoreSheet({
+  open,
   isPremium,
   isAdmin,
   feedbackNew,
@@ -607,6 +607,7 @@ function MobileMoreSheet({
   onTabHelp,
   onTourCenter,
 }: {
+  open: boolean;
   isPremium: boolean;
   isAdmin: boolean;
   feedbackNew: number;
@@ -624,140 +625,113 @@ function MobileMoreSheet({
   onTourCenter: () => void;
 }) {
   const { theme, setTheme } = useTheme();
-  if (typeof document === "undefined") return null;
+  const panelRef = useDialogA11y(open, onClose);
   const themeOptions = [
     { value: "light", label: "Светлая", icon: Sun },
     { value: "dark", label: "Тёмная", icon: Moon },
     { value: "system", label: "Авто", icon: Monitor },
   ] as const;
-  return createPortal(
-    <AnimatePresence>
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        onClick={onClose}
-        className="fixed inset-0 z-[200] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
-      >
-        <motion.div
-          initial={{ y: "100%", opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          exit={{ y: "100%", opacity: 0 }}
-          transition={{ type: "spring", stiffness: 320, damping: 32 }}
-          onClick={(e) => e.stopPropagation()}
-          className="bg-card w-full sm:max-w-xs rounded-t-3xl sm:rounded-3xl overflow-hidden pb-[env(safe-area-inset-bottom)]"
-        >
-          <div className="flex justify-center pt-2.5 pb-1">
-            <div className="w-10 h-1 rounded-full bg-muted-foreground/30" />
-          </div>
+  return (
+    <MobileBottomSheet open={open} onOpenChange={(value) => { if (!value) onClose(); }}
+      panelRef={panelRef} role="dialog" ariaLabel="Ещё" title="Ещё" maxWidthClass="sm:max-w-sm" contentClassName="p-2 sm:p-2">
+      <div className="px-3 pt-1 pb-2">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Тема</span>
+        <div className="grid grid-cols-3 gap-1.5 mt-1.5 p-1 rounded-2xl bg-muted">
+          {themeOptions.map((o) => {
+            const Icon = o.icon;
+            const active = (theme ?? "system") === o.value;
+            return (
+              <button
+                key={o.value}
+                type="button"
+                onClick={() => setTheme(o.value)}
+                className={cn(
+                  "flex flex-col items-center justify-center gap-1 min-h-14 rounded-xl text-[11px] font-semibold transition-all",
+                  active ? "bg-card shadow text-foreground" : "text-muted-foreground hover:text-foreground"
+                )}
+                aria-pressed={active}
+              >
+                <Icon className="size-4" />
+                {o.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
-          <div className="px-4 pt-2 pb-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Тема</span>
-            <div className="grid grid-cols-3 gap-1.5 mt-1.5 p-1 rounded-2xl bg-muted">
-              {themeOptions.map((o) => {
-                const Icon = o.icon;
-                const active = (theme ?? "system") === o.value;
-                return (
-                  <button
-                    key={o.value}
-                    type="button"
-                    onClick={() => setTheme(o.value)}
-                    className={cn(
-                      "flex flex-col items-center justify-center gap-1 min-h-14 rounded-xl text-[11px] font-semibold transition-all",
-                      active ? "bg-card shadow text-foreground" : "text-muted-foreground hover:text-foreground"
-                    )}
-                    aria-pressed={active}
-                  >
-                    <Icon className="size-4" />
-                    {o.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="p-2">
-            <MoreItem
-              icon={<Wallet className="size-4 text-emerald-500" />}
-              label="Сочтёмся — общие траты"
-              onClick={() => {
-                onClose();
-                onSplit();
-              }}
-            />
-            <MoreItem
-              icon={<Info className="size-4" />}
-              label="О поездке"
-              onClick={() => {
-                onClose();
-                onTripInfo();
-              }}
-            />
-            <MoreItem
-              icon={<CircleHelp className="size-4" />}
-              label="Подсказки этого раздела"
-              onClick={() => {
-                onClose();
-                onTabHelp();
-              }}
-            />
-            <MoreItem
-              icon={<GraduationCap className="size-4" />}
-              label="Все обучения"
-              onClick={() => {
-                onClose();
-                onTourCenter();
-              }}
-            />
-            <MoreItem
-              icon={<MessageSquarePlus className="size-4" />}
-              label={feedbackUnread > 0 ? "Обратная связь · новый ответ" : "Обратная связь"}
-              onClick={() => {
-                onClose();
-                onReportBug();
-              }}
-            />
-            {isAdmin && (
-              <MoreItem
-                icon={<Shield className="size-4" />}
-                label={feedbackNew > 0 ? `Админ-панель · ${feedbackNew} нов.` : "Админ-панель"}
-                onClick={() => {
-                  onClose();
-                  onAdmin();
-                }}
-              />
-            )}
-            {canInvite && (
-              <MoreItem
-                icon={<UserPlus className="size-4" />}
-                label="Пригласить друзей"
-                onClick={() => {
-                  onClose();
-                  onInvite();
-                }}
-              />
-            )}
-            <MoreItem
-              icon={<Share2 className="size-4" />}
-              label="Карточка поездки"
-              onClick={() => {
-                onClose();
-                onShare();
-              }}
-            />
-            <MoreItem
-              icon={<Crown className="size-4" />}
-              label={isPremium ? "Premium активен ✓" : "Premium — больше лимитов"}
-              onClick={() => {
-                onClose();
-                onPremium();
-              }}
-            />
-          </div>
-        </motion.div>
-      </motion.div>
-    </AnimatePresence>,
-    document.body
+      <div className="p-2">
+        <MoreItem
+          icon={<Wallet className="size-4 text-emerald-500" />}
+          label="Сочтёмся — общие траты"
+          onClick={() => closeThenNavigate(open, onClose, onSplit)}
+        />
+        <MoreItem
+          icon={<Info className="size-4" />}
+          label="О поездке"
+          onClick={() => {
+            onClose();
+            onTripInfo();
+          }}
+        />
+        <MoreItem
+          icon={<CircleHelp className="size-4" />}
+          label="Подсказки этого раздела"
+          onClick={() => {
+            onClose();
+            onTabHelp();
+          }}
+        />
+        <MoreItem
+          icon={<GraduationCap className="size-4" />}
+          label="Все обучения"
+          onClick={() => {
+            onClose();
+            onTourCenter();
+          }}
+        />
+        <MoreItem
+          icon={<MessageSquarePlus className="size-4" />}
+          label={feedbackUnread > 0 ? "Обратная связь · новый ответ" : "Обратная связь"}
+          onClick={() => {
+            onClose();
+            onReportBug();
+          }}
+        />
+        {isAdmin && (
+          <MoreItem
+            icon={<Shield className="size-4" />}
+            label={feedbackNew > 0 ? `Админ-панель · ${feedbackNew} нов.` : "Админ-панель"}
+            onClick={() => closeThenNavigate(open, onClose, onAdmin)}
+          />
+        )}
+        {canInvite && (
+          <MoreItem
+            icon={<UserPlus className="size-4" />}
+            label="Пригласить друзей"
+            onClick={() => {
+              onClose();
+              onInvite();
+            }}
+          />
+        )}
+        <MoreItem
+          icon={<Share2 className="size-4" />}
+          label="Карточка поездки"
+          onClick={() => {
+            onClose();
+            onShare();
+          }}
+        />
+        <MoreItem
+          icon={<Crown className="size-4" />}
+          label={isPremium ? "Premium активен ✓" : "Premium — больше лимитов"}
+          onClick={() => {
+            onClose();
+            onPremium();
+          }}
+        />
+      </div>
+    </MobileBottomSheet>
   );
 }
 
@@ -782,7 +756,7 @@ function HeaderIconBtn({
       aria-label={label}
       title={label}
       className={cn(
-        "rounded-full grid place-items-center bg-secondary border border-border hover:bg-accent transition-colors shrink-0",
+        "rounded-xl grid place-items-center text-foreground hover:bg-accent transition-colors shrink-0",
         large ? "size-11" : "size-9 sm:size-8",
         className
       )}
@@ -815,8 +789,9 @@ function MoreItem({
 }
 
 function ParticipantAvatars({ large }: { large?: boolean }) {
-  const { data: trip } = useTrip();
-  const { setCurrentUserId } = useTripStore();
+  const { data, isError } = useTrip();
+  const trip = isError ? undefined : data;
+  const setCurrentUserId = useTripStore((s) => s.setCurrentUserId);
   const { data: session } = useSession();
   const router = useRouter();
 
@@ -844,7 +819,7 @@ function ParticipantAvatars({ large }: { large?: boolean }) {
           onClick={() => router.push("/profile")}
           title={`${current.name} — профиль`}
           aria-label="Профиль"
-          className={cn(size, "rounded-full grid place-items-center text-sm border-2 border-background ring-2 ring-primary shrink-0")}
+          className={cn(size, "rounded-full grid place-items-center text-sm border-2 border-background ring-1 ring-border hover:ring-primary shrink-0")}
           style={{ background: current.color }}
         >
           <span>{current.emoji}</span>
@@ -877,20 +852,6 @@ function ParticipantAvatars({ large }: { large?: boolean }) {
         );
       })}
     </div>
-  );
-}
-
-function ThemeToggle() {
-  const { setTheme } = useTheme();
-  const toggle = () => {
-    const isDark = document.documentElement.classList.contains("dark");
-    setTheme(isDark ? "light" : "dark");
-  };
-  return (
-    <HeaderIconBtn onClick={toggle} label="Сменить тему">
-      <Sun className="size-4 hidden dark:block" />
-      <Moon className="size-4 block dark:hidden" />
-    </HeaderIconBtn>
   );
 }
 

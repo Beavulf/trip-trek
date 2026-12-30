@@ -28,9 +28,8 @@ ENV DATABASE_URL=postgresql://build:build@localhost:5432/build
 RUN bunx prisma generate
 # --webpack: turbopack-билд падает под Linux (resolve 'tw-animate-css', Next 16),
 # а server.ts всё равно запускает runtime на webpack (webpack: true) — собираем тем же
-# Сразу чистим то, что рантайму не нужно, но раздувало образ на ~700 MB на каждую версию:
-# .next/cache (кэш webpack) и .next/standalone (раскладка не используется — запуск через server.ts)
-RUN bunx next build --webpack && rm -rf .next/cache .next/standalone
+# Такой же формат сборки, как на локальном стенде. Рантайм — собственный server.ts.
+RUN bun run build && rm -rf .next/cache
 
 FROM oven/bun:1.3.14-debian AS runner
 WORKDIR /app
@@ -47,6 +46,7 @@ COPY package.json bun.lock ./
 
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/public ./public
+COPY --from=builder /app/mobile/release/TripTrek.apk /app/mobile/release/android.json ./mobile/release/
 COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=builder /app/node_modules/@prisma ./node_modules/@prisma

@@ -21,7 +21,7 @@ export function hashPassword(password: string): Promise<string> {
  * Записать новый пароль пользователю и сделать всё, что из этого следует.
  * Сам не проверяет права и старый пароль. Никогда не бросает после записи пароля.
  */
-export async function changePassword(userId: string, newPassword: string): Promise<void> {
+export async function changePassword(userId: string, newPassword: string): Promise<number> {
   const password = await hashPassword(newPassword);
   const passwordChangedAt = new Date();
 
@@ -45,4 +45,5 @@ export async function changePassword(userId: string, newPassword: string): Promi
 
   // Письмо дублирует колокольчик; без SMTP_HOST sendMail тихо пропустит отправку
   void sendMail({ to: user.email, ...passwordChangedEmail(user.name) });
+  return passwordChangedAt.getTime();
 }

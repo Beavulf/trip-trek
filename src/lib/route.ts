@@ -37,6 +37,18 @@ export function buildRouteCities(days: Day[], places: RoutePlace[]): RouteCity[]
     const c = seen.get(day.cityKey);
     if (c) c.count += 1;
   }
+  // Одноимённые города с разными координатами остаются разными чипами.
+  const labels = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { city } of seen.values()) {
+    if (labels.has(city)) repeated.add(city);
+    labels.add(city);
+  }
+  for (const city of seen.values()) {
+    if (!repeated.has(city.city)) continue;
+    const day = days.find((d) => d.cityKey === city.cityKey);
+    if (day) city.city += ` · день ${day.dayNumber}`;
+  }
   return [...seen.values()];
 }
 

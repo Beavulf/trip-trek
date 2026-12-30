@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { Loader2, Plus, Sparkles } from "lucide-react";
 import { toast } from "sonner";
+import { phraseLanguages } from "@/lib/language-detect";
 import { cn } from "@/lib/utils";
 import { useCreatePhrase, useAiTranslate } from "@/hooks/use-trip";
 import { MobileBottomSheet } from "@/components/trip/mobile-bottom-sheet";
@@ -19,8 +20,8 @@ export function AddPhraseSheet({
   tripId,
   defaultCategory = "basics",
   /** Язык поездки: код (zh) + человеческое имя для промпта */
-  language,
-  languageName,
+  language: suggestedLanguage,
+  languageName: suggestedName,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -29,6 +30,9 @@ export function AddPhraseSheet({
   language?: string;
   languageName?: string;
 }) {
+  const [pickedLanguage, setPickedLanguage] = useState<string>();
+  const language = pickedLanguage ?? suggestedLanguage;
+  const languageName = phraseLanguages.find((item) => item.code === language)?.label ?? suggestedName;
   const create = useCreatePhrase();
   const ai = useAiTranslate();
   const [ru, setRu] = useState("");
@@ -38,6 +42,7 @@ export function AddPhraseSheet({
 
   const close = (v: boolean) => {
     if (!v) {
+      setPickedLanguage(undefined);
       setRu("");
       setForeign("");
       setPinyin("");
@@ -46,8 +51,9 @@ export function AddPhraseSheet({
     onOpenChange(v);
   };
 
-  const canSave = ru.trim() && tripId && !create.isPending;
-  const canTranslate = ru.trim() && !ai.isPending;
+  const busy = create.isPending || ai.isPending;
+  const canSave = ru.trim() && tripId && !busy;
+  const canTranslate = ru.trim() && !busy;
 
   /** Перевести через ИИ и подставить в поля (пользователь может поправить) */
   const translate = async () => {
@@ -57,7 +63,7 @@ export function AddPhraseSheet({
       setForeign(t.cn);
       setPinyin(t.pinyin || "");
       buzz();
-      toast.success("Переведено — проверь и жми «Добавить»");
+      toast.success("Проверьте перевод перед добавлением");
     } catch (e) {
       toast.error("Не удалось перевести", {
         description: e instanceof Error ? e.message : "Введи фразу на языке вручную",
@@ -86,8 +92,21 @@ export function AddPhraseSheet({
   };
 
   return (
-    <MobileBottomSheet open={open} onOpenChange={close} title="Своя фраза" titleIcon={<Plus className="size-5 text-primary" />}>
-      <div className="space-y-3">
+    <MobileBottomSheet open={open} onOpenChange={(v) => { if (!busy) close(v); }} title="Своя фраза" titleIcon={<Plus className="size-5 text-primary" />}>
+      <fieldset disabled={busy} className="min-w-0 space-y-3">
+        <label className="block text-xs font-medium text-muted-foreground">
+          Язык перевода и озвучки
+          <select
+            id="phrase-language"
+            value={language}
+            onChange={(e) => setPickedLanguage(e.target.value)}
+            className="mt-1 min-h-11 w-full rounded-xl border border-input bg-card px-3 text-base text-foreground"
+          >
+            {language && !phraseLanguages.some((item) => item.code === language) &&
+              <option value={language}>{languageName || language}</option>}
+            {phraseLanguages.map((item) => <option key={item.code} value={item.code}>{item.label}</option>)}
+          </select>
+        </label>
         <div>
           <label className="text-xs font-medium text-muted-foreground" htmlFor="add-ru">По-русски *</label>
           <input
@@ -110,14 +129,14 @@ export function AddPhraseSheet({
         </div>
         <div>
           <label className="text-xs font-medium text-muted-foreground" htmlFor="add-cn">
-            На языке <span className="text-muted-foreground/80">(пусто — переведём сами)</span>
+            Перевод <span className="text-muted-foreground/80">(если оставить пустым, используем ИИ)</span>
           </label>
           <input
             id="add-cn"
             value={foreign}
             onChange={(e) => setForeign(e.target.value)}
             maxLength={300}
-            placeholder="请送我到酒店"
+            placeholder="Введите перевод"
             className="mt-1 w-full rounded-xl border border-input bg-card px-3 py-2.5 text-base"
           />
         </div>
@@ -128,7 +147,7 @@ export function AddPhraseSheet({
             value={pinyin}
             onChange={(e) => setPinyin(e.target.value)}
             maxLength={200}
-            placeholder="qing song wo dao jiudian"
+            placeholder="Как произнести фразу"
             className="mt-1 w-full rounded-xl border border-input bg-card px-3 py-2.5 text-base"
           />
         </div>
@@ -164,10 +183,10 @@ export function AddPhraseSheet({
           {create.isPending || ai.isPending ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
           {ai.isPending && !foreign.trim() ? "Переводим и добавляем…" : "Добавить в разговорник"}
         </button>
-        <p className="text-[10px] text-muted-foreground text-center">
-          Фраза появится у всех участников поездки · ИИ может ошибиться — проверь перевод
+        <p className="text-xs text-muted-foreground text-center">
+          Фразу увидят все участники. Проверьте перевод и язык перед добавлением.
         </p>
-      </div>
+      </fieldset>
     </MobileBottomSheet>
   );
 }

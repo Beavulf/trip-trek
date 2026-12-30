@@ -1,0 +1,198 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+
+	};
+	objectVersion = 56;
+	objects = {
+		A98B7C7A1200000000000001 = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = A98B7C7A1200000000000002;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = ru;
+			hasScannedForEncodings = 0;
+			knownRegions = ( ru, Base, );
+			mainGroup = A98B7C7A1200000000000003;
+			productRefGroup = A98B7C7A1200000000000004;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = ( A98B7C7A1200000000000006, );
+		};
+		A98B7C7A1200000000000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = ( A98B7C7A1200000000000017, A98B7C7A1200000000000018, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A98B7C7A1200000000000003 = {
+			isa = PBXGroup;
+			children = ( A98B7C7A1200000000000005, A98B7C7A1200000000000004, );
+			sourceTree = "<group>";
+		};
+		A98B7C7A1200000000000004 = {
+			isa = PBXGroup;
+			children = ( A98B7C7A1200000000000007, );
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A98B7C7A1200000000000005 = {
+			isa = PBXGroup;
+			children = ( A98B7C7A1200000000000009, A98B7C7A1200000000000010, A98B7C7A1200000000000011, A98B7C7A1200000000000012, );
+			path = TripTrek;
+			sourceTree = "<group>";
+		};
+		A98B7C7A1200000000000006 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A98B7C7A1200000000000008;
+			buildPhases = ( A98B7C7A1200000000000013, A98B7C7A1200000000000014, A98B7C7A1200000000000015, );
+			buildRules = ();
+			dependencies = ();
+			name = TripTrek;
+			productName = TripTrek;
+			productReference = A98B7C7A1200000000000007;
+			productType = "com.apple.product-type.application";
+		};
+		A98B7C7A1200000000000007 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = TripTrek.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		A98B7C7A1200000000000008 = {
+			isa = XCConfigurationList;
+			buildConfigurations = ( A98B7C7A1200000000000019, A98B7C7A1200000000000020, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A98B7C7A1200000000000009 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = TripTrek.swift;
+			sourceTree = "<group>";
+		};
+		A98B7C7A1200000000000010 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Info.plist;
+			sourceTree = "<group>";
+		};
+		A98B7C7A1200000000000011 = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder.assetcatalog;
+			path = Assets.xcassets;
+			sourceTree = "<group>";
+		};
+		A98B7C7A1200000000000012 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.html;
+			path = index.html;
+			sourceTree = "<group>";
+		};
+		A98B7C7A1200000000000013 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ( A98B7C7A1200000000000021, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A98B7C7A1200000000000014 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A98B7C7A1200000000000015 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ( A98B7C7A1200000000000022, A98B7C7A1200000000000023, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A98B7C7A1200000000000017 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A98B7C7A1200000000000018 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A98B7C7A1200000000000019 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 17;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "TripTrek/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/Frameworks", );
+				MARKETING_VERSION = 0.3.0;
+				PRODUCT_BUNDLE_IDENTIFIER = by.net.guildledger.triptrek;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A98B7C7A1200000000000020 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 17;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "TripTrek/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/Frameworks", );
+				MARKETING_VERSION = 0.3.0;
+				PRODUCT_BUNDLE_IDENTIFIER = by.net.guildledger.triptrek;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A98B7C7A1200000000000021 = {
+			isa = PBXBuildFile;
+			fileRef = A98B7C7A1200000000000009;
+		};
+		A98B7C7A1200000000000022 = {
+			isa = PBXBuildFile;
+			fileRef = A98B7C7A1200000000000011;
+		};
+		A98B7C7A1200000000000023 = {
+			isa = PBXBuildFile;
+			fileRef = A98B7C7A1200000000000012;
+		};
+	};
+	rootObject = A98B7C7A1200000000000001;
+}

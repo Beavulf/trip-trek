@@ -23,18 +23,22 @@ export function isPhotoLike(x: unknown): x is Photo {
 export function photosKeyAccepts(
   key: readonly unknown[],
   tripId: string,
-  photo: Pick<Photo, "dayId">
+  photo: Pick<Photo, "dayId"> & Partial<Pick<Photo, "placeId">>
 ): boolean {
   if (key[0] !== "photos" || key[1] !== tripId) return false;
   if (key[2] != null && key[2] !== photo.dayId) return false;
-  if (key[3] != null) return false;
+  if (key[3] != null && key[3] !== photo.placeId) return false;
   return true;
 }
 
 /** Новые кадры в список (takenAt по убыванию, как отдаёт сервер); уже имеющиеся id не дублируются. */
 export function mergePhotos(existing: readonly Photo[], incoming: readonly Photo[]): Photo[] {
   const have = new Set(existing.map((p) => p.id));
-  const fresh = incoming.filter((p) => !have.has(p.id));
+  const fresh = incoming.filter((p) => {
+    if (have.has(p.id)) return false;
+    have.add(p.id);
+    return true;
+  });
   if (!fresh.length) return existing as Photo[];
   return [...fresh, ...existing].sort((a, b) => Date.parse(b.takenAt) - Date.parse(a.takenAt));
 }

@@ -1,9 +1,20 @@
 import { describe, it, expect } from "vitest";
-import { defaultDraft, draftFromExpense, draftFromRecurring, evaluateSplit, exactFromEqual, itemsFromExpense, recentTemplates, emptyDraft } from "./expense-form";
+import { defaultDraft, draftFromExpense, draftFromRecurring, equalSplitSummary, evaluateSplit, exactFromEqual, itemsFromExpense, recentTemplates, emptyDraft } from "./expense-form";
 import { computeShares } from "./split";
 import type { SplitExpenseDTO } from "./types";
 
 const IDS = ["a", "b", "c"];
+
+it("подсказка перед сохранением различает личную покупку и оплату за другого", () => {
+  const { shares } = evaluateSplit("equal", defaultDraft(["a"]), 3000, IDS);
+  expect(equalSplitSummary(shares!, "a", "USD")).toContain("без долгов");
+  expect(equalSplitSummary(shares!, "b", "USD")).toContain("вернуть плательщику");
+});
+
+it("подсказка к делению с остатком показывает обе доли до копейки", () => {
+  const { shares } = evaluateSplit("equal", defaultDraft(IDS), 1000, IDS);
+  expect(equalSplitSummary(shares!, "a", "USD")).toMatch(/3 чел.*3,33.*3,34/);
+});
 
 describe("evaluateSplit", () => {
   it("поровну: по умолчанию все участники", () => {

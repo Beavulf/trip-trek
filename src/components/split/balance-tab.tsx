@@ -20,7 +20,7 @@ function Name({ model, id }: { model: GroupModel; id: string }) {
   const m = model.membersById.get(id);
   const isMe = id === model.group?.myMemberId;
   return (
-    <span className="truncate">
+    <span className={cn("[overflow-wrap:anywhere]", isMe && "shrink-0")}>
       {isMe ? "Ты" : (m?.name ?? "Бывший участник")}
       {m && m.status !== "active" && <span className="ml-1 text-[10px] font-normal text-muted-foreground">вышел</span>}
     </span>
@@ -76,17 +76,17 @@ function DebtRow({ debt, model, onSettle }: { debt: Debt; model: GroupModel; onS
 
   return (
     <li className={cn("rounded-xl px-3 py-2.5 bg-muted/40", (iOwe || owedToMe) && "ring-1 ring-primary/25")}>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {from && <MemberAvatar member={from} className="size-8" />}
-        <div className="min-w-0 flex-1 text-sm leading-tight">
+        <div className="min-w-0 grow basis-28 text-sm leading-tight">
           <div className="flex items-center gap-1.5 font-medium min-w-0">
             <Name model={model} id={debt.fromId} />
             <ArrowRight className="size-3.5 text-muted-foreground shrink-0" aria-label="должен" />
             <Name model={model} id={debt.toId} />
           </div>
-          <div className="text-[11px] text-muted-foreground">{iOwe ? "ты должен(на)" : owedToMe ? "тебе должны" : "должен(на)"}</div>
+          <div className="text-[11px] text-muted-foreground">{iOwe ? "твой долг" : owedToMe ? "тебе должны" : "долг"}</div>
         </div>
-        <Money cents={debt.cents} currency={group.currency} className={cn("text-base font-bold", iOwe ? balanceTone(-1) : owedToMe ? balanceTone(1) : "")} />
+        <Money cents={debt.cents} currency={group.currency} className={cn("ml-auto text-base font-bold", iOwe ? balanceTone(-1) : owedToMe ? balanceTone(1) : "")} />
       </div>
       {requisites && (
         <div className="mt-2 flex items-center gap-2 text-[11px] text-muted-foreground">
@@ -119,6 +119,40 @@ function DebtRow({ debt, model, onSettle }: { debt: Debt; model: GroupModel; onS
   );
 }
 
+function markBalance(key: string) {
+  try {
+    localStorage.setItem(key, "1");
+  } catch {
+    // В приватном режиме история показа может быть недоступна.
+  }
+}
+
+/** Монтируется только после закрытия долгов. Рефетч с тем же балансом не откроет окно заново. */
+function ClearedNotice({ groupId }: { groupId: string }) {
+  const [open, setOpen] = useState(() => {
+    try {
+      return shouldCelebrateSplit(
+        !!localStorage.getItem(splitHadKey(groupId)), true, true, !!localStorage.getItem(splitClearSeenKey(groupId))
+      );
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    if (open) markBalance(splitClearSeenKey(groupId));
+  }, [open, groupId]);
+  return (
+    <CelebrationOverlay
+      compact
+      open={open}
+      onOpenChange={setOpen}
+      emoji="🤝"
+      title="Чисто!"
+      subtitle="Все расчёты по группе закрыты — никто никому не должен."
+    />
+  );
+}
+
 export function BalanceTab({ model, onSettle }: { model: GroupModel; onSettle: (t: SettleTarget | null) => void }) {
   const group = model.group!;
   const me = group.myMemberId;
@@ -127,35 +161,12 @@ export function BalanceTab({ model, onSettle }: { model: GroupModel; onSettle: (
   // Момент «Чисто!»: были долги → все балансы стали нулевыми. Пороги и seen-ключи —
   // в lib/celebrations; оптимистичные мутации двигают model в тот же кадр, что и список,
   // так что момент срабатывает сразу после закрывающего перевода.
-  const [clearedOpen, setClearedOpen] = useState(false);
   const hadActivity = model.expenses.length > 0 || model.payments.length > 0;
   const nowClear = model.debts.length === 0 && [...model.balances.values()].every((v) => v === 0);
 
   useEffect(() => {
-    if (model.status !== "ready") return;
-    const get = (k: string): string | null => {
-      try {
-        return localStorage.getItem(k);
-      } catch {
-        return null;
-      }
-    };
-    const mark = (k: string) => {
-      try {
-        localStorage.setItem(k, "1");
-      } catch {
-        /* приватный режим */
-      }
-    };
-    if (!nowClear) {
-      if (model.debts.length > 0) mark(splitHadKey(group.id));
-      return;
-    }
-    if (shouldCelebrateSplit(!!get(splitHadKey(group.id)), true, hadActivity, !!get(splitClearSeenKey(group.id)))) {
-      mark(splitClearSeenKey(group.id));
-      setClearedOpen(true);
-    }
-  }, [model.status, nowClear, hadActivity, group.id, model.debts.length]);
+    if (model.status === "ready" && model.debts.length > 0) markBalance(splitHadKey(group.id));
+  }, [model.status, group.id, model.debts.length]);
   const [showAllPayments, setShowAllPayments] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const today = localDateKey();
@@ -195,16 +206,16 @@ export function BalanceTab({ model, onSettle }: { model: GroupModel; onSettle: (
           />
         </div>
       ) : (
-        <div className={cn("grid gap-2", model.myOwe > 0 && model.myOwed > 0 ? "grid-cols-2" : "grid-cols-1")}>
+        <div className="flex flex-wrap gap-2">
           {model.myOwe > 0 && (
-            <div className="rounded-2xl bg-rose-500/10 border border-rose-500/20 px-3 py-3">
-              <div className="text-[11px] font-medium text-rose-600 dark:text-rose-400">Ты должен(на)</div>
+            <div className="grow basis-28 rounded-2xl bg-rose-500/10 border border-rose-500/20 px-3 py-3">
+              <div className="text-xs font-medium text-rose-600 dark:text-rose-400">Твой долг</div>
               <Money cents={model.myOwe} currency={group.currency} className="text-xl font-bold text-rose-600 dark:text-rose-400" />
             </div>
           )}
           {model.myOwed > 0 && (
-            <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/20 px-3 py-3">
-              <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">Тебе должны</div>
+            <div className="grow basis-28 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 px-3 py-3">
+              <div className="text-xs font-medium text-emerald-700 dark:text-emerald-400">Тебе должны</div>
               <Money cents={model.myOwed} currency={group.currency} className="text-xl font-bold text-emerald-700 dark:text-emerald-400" />
             </div>
           )}
@@ -281,7 +292,7 @@ export function BalanceTab({ model, onSettle }: { model: GroupModel; onSettle: (
             {payments.map((p) => (
               <li key={p.id} className={cn("flex items-center gap-2 py-2 px-1 text-sm", isTmpId(p.id) && "opacity-60")}>
                 <span className="flex-1 min-w-0">
-                  <span className="flex items-center gap-1.5 font-medium truncate">
+                  <span className="flex items-center gap-1.5 font-medium">
                     <Name model={model} id={p.fromId} />
                     <ArrowRight className="size-3 text-muted-foreground shrink-0" />
                     <Name model={model} id={p.toId} />
@@ -313,16 +324,7 @@ export function BalanceTab({ model, onSettle }: { model: GroupModel; onSettle: (
           )}
         </section>
       )}
-      <CelebrationOverlay
-        compact
-        open={clearedOpen}
-        onOpenChange={(v) => {
-          if (!v) setClearedOpen(false);
-        }}
-        emoji="🤝"
-        title="Чисто!"
-        subtitle="Все расчёты по группе закрыты — никто никому не должен."
-      />
+      {model.status === "ready" && nowClear && hadActivity && <ClearedNotice key={group.id} groupId={group.id} />}
       <PaymentDetailsSheet open={detailsOpen} onOpenChange={setDetailsOpen} groupId={group.id} current={model.me?.paymentDetails ?? null} />
     </div>
   );

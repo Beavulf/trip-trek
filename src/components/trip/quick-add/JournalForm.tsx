@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTrip, useAddJournal, useCurrentTripId } from "@/hooks/use-trip";
 import { useFormDraft } from "@/hooks/use-form-draft";
 import { draftKey, readDraft, writeDraft } from "@/lib/form-draft";
@@ -38,17 +38,10 @@ export function JournalForm({ userId, onDone }: JournalFormProps) {
   const [restored, setRestored] = useState(() => !!draft && !isJournalDraftEmpty(draft));
   const [content, setContent] = useState(draft?.content ?? "");
   const [mood, setMood] = useState<string>(draft?.mood && isValidMood(draft.mood) ? draft.mood : "😊");
-  const [dayId, setDayId] = useState(draft?.dayId ?? "");
-
-  useEffect(() => {
-    if (!trip?.days?.length) return;
-    if (dayId && trip.days.some((d) => d.id === dayId)) return;
-    const today =
-      trip.days.find((d) => d.dayNumber === trip.currentDayNumber)?.id ??
-      trip.days[0]?.id ??
-      "";
-    setDayId(today);
-  }, [trip, dayId]);
+  const [pickedDay, setDayId] = useState(draft?.dayId ?? "");
+  const dayId = trip?.days.some((day) => day.id === pickedDay)
+    ? pickedDay
+    : trip?.days.find((d) => d.dayNumber === trip.currentDayNumber)?.id ?? trip?.days[0]?.id ?? "";
 
   const draftValue = useMemo<JournalDraft>(() => ({ content, mood, dayId }), [content, mood, dayId]);
   const { discard } = useFormDraft(storageKey, draftValue, isJournalDraftEmpty);
@@ -84,7 +77,7 @@ export function JournalForm({ userId, onDone }: JournalFormProps) {
     clearAll();
     onDone();
     addJournal
-      .mutateAsync({ dayId, content: trimmed, mood, userId })
+      .mutateAsync({ tripId, dayId, content: trimmed, mood, userId })
       .then(() => {
         haptic();
         toast.success("Запись добавлена в дневник 📔");
@@ -100,7 +93,7 @@ export function JournalForm({ userId, onDone }: JournalFormProps) {
   };
 
   return (
-    <div className="space-y-3">
+    <div className="flex grow flex-col gap-3">
       {restored && <DraftNotice onClear={clearAll} />}
       {/* Текст — главное, настроение и день следом (аудит 2026-10-06) */}
       <textarea
@@ -109,7 +102,7 @@ export function JournalForm({ userId, onDone }: JournalFormProps) {
         placeholder="Что запомнилось сегодня?"
         rows={4}
         maxLength={5000}
-        className="w-full rounded-xl border border-input bg-background px-3 py-2 text-base input-mobile resize-none"
+        className="w-full grow rounded-xl border border-input bg-background px-3 py-2 text-base input-mobile resize-none"
       />
 
       <div>
@@ -142,7 +135,7 @@ export function JournalForm({ userId, onDone }: JournalFormProps) {
         <button
           type="button"
           onClick={submit}
-          disabled={addJournal.isPending || !dayId || !userId}
+          disabled={addJournal.isPending || !content.trim() || !dayId || !userId}
           className="w-full min-h-[48px] rounded-xl bg-primary text-primary-foreground py-3.5 text-base font-medium flex items-center justify-center gap-2 disabled:opacity-50 transition-transform active:scale-[0.98]"
         >
           {addJournal.isPending ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}

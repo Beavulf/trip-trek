@@ -8,6 +8,17 @@ export const toCents = (amount: number): number => Math.round(amount * 100);
 
 export const fromCents = (cents: number): number => cents / 100;
 
+/** Ноль отключает общий лимит, поэтому проверку нельзя заменять на ||. */
+export function validTripBudget(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1_000_000_000;
+}
+
+/** Старые клиенты могут не передавать бюджет. Сохраняем их значение по умолчанию. */
+export function initialTripBudget(value: unknown): number | null {
+  if (value === undefined) return 1100;
+  return validTripBudget(value) ? value : null;
+}
+
 /**
  * Доли траты в центах на count частей: базовая доля каждому, остаток — первым
  * по порядку. Σ долей === toCents(amount), поэтому копейки не рождаются и не

@@ -1,9 +1,12 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { launchFetch } from "@/lib/launch-fetch";
+
+import { queryOptions, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { TripSummary } from "@/lib/types";
 import { calculateCurrentDayNumber } from "@/lib/trip-days";
-import { getTripId, useCurrentTripId } from "./trip-id";
+import { forgetOfflineTrip } from "@/lib/offline-copy";
+import { useCurrentTripId } from "./trip-id";
 
 /**
  * Номер дня считаем на устройстве: на сервере часы в UTC, и в Китае до 08:00 приходил вчерашний день.
@@ -16,19 +19,23 @@ function withDeviceDay(trip: TripSummary): TripSummary {
 }
 
 // Сводка поездки
-export function useTrip() {
-  const tripId = useCurrentTripId();
-  return useQuery<TripSummary>({
+export function tripOptions(tripId: string) {
+  return queryOptions<TripSummary>({
     queryKey: ["trip", tripId],
     queryFn: async () => {
       if (!tripId) throw new Error("no trip selected");
-      const r = await fetch(`/api/trip?tripId=${tripId}`);
-      if (!r.ok) throw new Error("fetch trip");
+      const r = await launchFetch(`/api/trip?tripId=${encodeURIComponent(tripId)}`);
+      if ([401, 403, 404].includes(r.status)) forgetOfflineTrip(tripId);
+      if (!r.ok) throw Object.assign(new Error("fetch trip"), { status: r.status });
       return withDeviceDay(await r.json());
     },
     enabled: !!tripId,
     retry: 1,
   });
+}
+
+export function useTrip() {
+  return useQuery(tripOptions(useCurrentTripId()));
 }
 
 export function useSetCurrentUser() {
@@ -49,17 +56,27 @@ export function useSetCurrentUser() {
 export function useUpdateTripDates() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({ startDate, endDate }: { startDate?: string; endDate?: string }) => {
+    mutationFn: async ({ tripId, startDate, endDate }: { tripId: string; startDate?: string; endDate?: string }) => {
       const r = await fetch("/api/trip/dates", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tripId: getTripId(), startDate, endDate }),
-      });
-      if (!r.ok) throw new Error("update dates failed");
-      return r.json();
+        body: JSON.stringify({ tripId, startDate, endDate }),
+      }).catch(() => null);
+      const data = await r?.json().catch(() => null);
+      if (!r?.ok || !data?.id) {
+        if (r?.status === 401) throw new Error("Войдите в аккаунт и попробуйте ещё раз.");
+        if (r?.status === 403) throw new Error("Только владелец поездки может менять даты.");
+        if (r && [400, 404, 409].includes(r.status) && typeof data?.error === "string") {
+          throw new Error(data.error);
+        }
+        throw new Error("Не удалось подтвердить смену дат. Проверьте подключение и повторите попытку.");
+      }
+      return data;
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["trip"] });
+      qc.invalidateQueries({ queryKey: ["trips"] });
+      qc.invalidateQueries({ queryKey: ["route"] });
     },
   });
 }
@@ -69,8 +86,8 @@ export function useUpdateTripDates() {
 export function useSetTripStatus() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (status: "planning" | "active" | "completed") => {
-      const r = await fetch(`/api/trip?tripId=${encodeURIComponent(getTripId())}`, {
+    mutationFn: async ({ tripId, status }: { tripId: string; status: "planning" | "active" | "completed" }) => {
+      const r = await fetch(`/api/trip?tripId=${encodeURIComponent(tripId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
@@ -90,11 +107,11 @@ export function useSetTripStatus() {
 export function useUpdateTripBudget() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (totalBudget: number) => {
+    mutationFn: async ({ tripId, totalBudget }: { tripId: string; totalBudget: number }) => {
       const r = await fetch("/api/trip/budget", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tripId: getTripId(), totalBudget }),
+        body: JSON.stringify({ tripId, totalBudget }),
       });
       if (!r.ok) throw new Error("update budget failed");
       return r.json();

@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { Expense, Participant, TripSummary } from "@/lib/types";
 import { expenseRestorePayload } from "@/lib/budget/expense-undo";
@@ -10,9 +10,8 @@ import { getTripId, useCurrentTripId } from "./trip-id";
 const OPTIMISTIC_PREFIX = "tmp-";
 export const isOptimisticExpenseId = (id: string): boolean => id.startsWith(OPTIMISTIC_PREFIX);
 
-export function useExpenses() {
-  const tripId = useCurrentTripId();
-  return useQuery<Expense[]>({
+export function expensesOptions(tripId: string) {
+  return queryOptions<Expense[]>({
     queryKey: ["expenses", tripId],
     queryFn: async () => {
       if (!tripId) return [];
@@ -25,7 +24,13 @@ export function useExpenses() {
   });
 }
 
+export function useExpenses() {
+  const tripId = useCurrentTripId();
+  return useQuery(expensesOptions(tripId));
+}
+
 interface NewExpense {
+  tripId: string;
   amount: number;
   category: string;
   description: string;
@@ -48,7 +53,7 @@ export function useAddExpense() {
       const r = await fetch("/api/expenses", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...data, tripId: getTripId() }),
+        body: JSON.stringify(data),
       });
       // Бросаем на !ok чтобы UI не показывал фейковый success-toast
       const body = await r.json().catch(() => ({}));
@@ -58,7 +63,7 @@ export function useAddExpense() {
       return body as Expense;
     },
     onMutate: async (data) => {
-      const tripId = getTripId();
+      const { tripId } = data;
       const key = ["expenses", tripId];
       await qc.cancelQueries({ queryKey: key });
       const prev = qc.getQueryData<Expense[]>(key);
@@ -110,7 +115,7 @@ export function useDeleteExpense() {
     },
     // Строка исчезает сразу (с анимацией в списке); не удалось — возвращается на место
     onMutate: async (id) => {
-      const key = ["expenses", getTripId()];
+      const key = ["expenses", getTripId()] as const;
       await qc.cancelQueries({ queryKey: key });
       const prev = qc.getQueryData<Expense[]>(key);
       if (prev) qc.setQueryData<Expense[]>(key, prev.filter((e) => e.id !== id));
@@ -120,8 +125,11 @@ export function useDeleteExpense() {
       if (ctx?.prev) qc.setQueryData(ctx.key, ctx.prev);
     },
     onSuccess: (_res, id, ctx) => {
-      const removed = ctx?.prev?.find((e) => e.id === id);
+      if (!ctx) return;
+      const removed = ctx.prev?.find((e) => e.id === id);
       if (!removed) return;
+      // Тост переживает переключение поездки. Восстанавливаем в той же поездке, из кэша которой удалили.
+      const [, tripId] = ctx.key;
       // sonner не дисейблит action — защита от двойного POST (как в journal.tsx)
       let restoring = false;
       toast.success("Трата удалена", {
@@ -132,7 +140,7 @@ export function useDeleteExpense() {
           onClick: () => {
             if (restoring) return;
             restoring = true;
-            const payload = expenseRestorePayload(removed, getTripId(), `${Date.now()}`);
+            const payload = expenseRestorePayload(removed, tripId, `${Date.now()}`);
             fetch("/api/expenses", {
               method: "POST",
               headers: { "Content-Type": "application/json" },

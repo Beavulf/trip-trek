@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { JournalEntry, TripSummary } from "@/lib/types";
 import { getTripId, useCurrentTripId } from "./trip-id";
 
@@ -10,12 +10,11 @@ export const isOptimisticJournalId = (id: string): boolean => id.startsWith(OPTI
 
 // P0 #2: enabled: !!tripId, без tripId → []
 // P1 #7: throw on !ok, placeholderData: []
-export function useJournal(dayId?: string) {
-  const tripId = useCurrentTripId();
+export function journalOptions(tripId: string, dayId?: string) {
   const params = new URLSearchParams();
   if (tripId) params.set("tripId", tripId);
   if (dayId) params.set("dayId", dayId);
-  return useQuery<JournalEntry[]>({
+  return queryOptions<JournalEntry[]>({
     queryKey: ["journal", tripId, dayId],
     queryFn: async () => {
       if (!tripId) return [];
@@ -28,17 +27,22 @@ export function useJournal(dayId?: string) {
   });
 }
 
+export function useJournal(dayId?: string) {
+  const tripId = useCurrentTripId();
+  return useQuery(journalOptions(tripId, dayId));
+}
+
 // P1 #7: throw on !ok — UI ловит в try/catch, не чистит textarea при fail
 // Оптимистично (отклик): запись появляется в ленте сразу, не дожидаясь сервера, и пропадает,
 // если сохранить не вышло; настоящая запись приходит инвалидацией в onSettled и заменяет временную.
 export function useAddJournal() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (data: { dayId: string; content: string; mood?: string; userId?: string }) => {
+    mutationFn: async (data: { tripId: string; dayId: string; content: string; mood?: string; userId?: string }) => {
       const r = await fetch("/api/journal", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...data, tripId: getTripId() }),
+        body: JSON.stringify(data),
       });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -47,7 +51,7 @@ export function useAddJournal() {
       return body as JournalEntry;
     },
     onMutate: async (data) => {
-      const tripId = getTripId();
+      const { tripId } = data;
       await qc.cancelQueries({ queryKey: ["journal", tripId] });
       const snapshots = qc.getQueriesData<JournalEntry[]>({ queryKey: ["journal", tripId] });
       const trip = qc.getQueryData<TripSummary>(["trip", tripId]);

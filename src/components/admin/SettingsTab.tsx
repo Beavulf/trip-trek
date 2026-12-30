@@ -1,5 +1,7 @@
 "use client";
 
+import { settingLimit } from "./settings-limits";
+
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -293,6 +295,14 @@ export function SettingsTab() {
     onError: (e: Error) => toast.error("Не удалось сохранить", { description: e.message }),
   });
 
+  const limits = {
+    freeTripLimit: settingLimit(freeTripLimit),
+    freeMemberLimit: settingLimit(freeMemberLimit, 1),
+    aiAlertCallsPerDay: settingLimit(aiAlertCalls),
+    aiAlertTokensPerDay: settingLimit(aiAlertTokens),
+  };
+  const invalidLimits = Object.values(limits).includes(null);
+
   const saveApp = useMutation({
     mutationFn: async (opts: {
       clearDonationToken?: boolean;
@@ -300,6 +310,7 @@ export function SettingsTab() {
       clearWebMoneySecret?: boolean;
       clearWebMoneySecretX20?: boolean;
     } = {}) => {
+      if (invalidLimits) throw new Error("Проверьте лимиты в разделе «Приложение»");
       const r = await fetch("/api/admin/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -307,10 +318,7 @@ export function SettingsTab() {
           appConfig: {
             registrationEnabled,
             inviteRequired,
-            freeTripLimit: Number(freeTripLimit) || 0,
-            freeMemberLimit: Number(freeMemberLimit) || 1,
-            aiAlertCallsPerDay: Number(aiAlertCalls) || 0,
-            aiAlertTokensPerDay: Number(aiAlertTokens) || 0,
+            ...limits,
           },
           demoTripToken: demoToken,
           contactTelegram: contactTg,
@@ -345,7 +353,7 @@ export function SettingsTab() {
       setWebmoneyMerchantSecretX20("");
       qc.invalidateQueries({ queryKey: ["admin-settings"] });
       qc.invalidateQueries({ queryKey: ["admin-journal"] });
-      toast.success("Конфиг приложения сохранён");
+      toast.success("Настройки приложения сохранены");
     },
     onError: (e: Error) => toast.error("Не удалось сохранить", { description: e.message }),
   });
@@ -464,10 +472,15 @@ export function SettingsTab() {
         ))}
       </div>
 
-      <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card/50 px-3 py-2.5">
+      <div className={cn("flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-3 py-2.5",
+        appDirty && "sticky top-[calc(103px+env(safe-area-inset-top))] lg:top-0 z-10 shadow-sm")}>
         <div className="min-w-0">
           <div className="text-sm font-semibold">{activeSectionMeta.label}</div>
-          <p className="text-xs text-muted-foreground">{activeSectionMeta.description}</p>
+          {invalidLimits ? (
+            <p id="limits-error" role="alert" className="text-xs text-destructive">
+              В разделе «Приложение» укажите целые числа до 1 000 000. Участников должно быть от 1, остальные поля допускают 0.
+            </p>
+          ) : <p className="text-xs text-muted-foreground">{activeSectionMeta.description}</p>}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className={cn("hidden text-[10px] sm:inline", appDirty ? "text-amber-600" : "text-muted-foreground")}>
@@ -476,7 +489,7 @@ export function SettingsTab() {
           {appDirty && (
             <button
               type="button"
-              disabled={saveApp.isPending}
+              disabled={saveApp.isPending || invalidLimits}
               onClick={() => saveApp.mutate({})}
               className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground disabled:opacity-50"
             >
@@ -646,52 +659,64 @@ export function SettingsTab() {
 
         <div className="grid grid-cols-2 gap-2">
           <label className="space-y-1">
-            <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Поездок у Free</span>
+            <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Поездок на бесплатном плане</span>
             <input
               type="number"
               min={0}
-              max={1000}
+              max={1000000}
+              inputMode="numeric"
+              aria-invalid={limits.freeTripLimit === null}
+              aria-describedby={invalidLimits ? "limits-error" : undefined}
               value={freeTripLimit}
               onChange={(e) => setFreeTripLimit(e.target.value)}
-              className="w-full min-h-10 rounded-xl border border-input bg-background px-3 text-sm tabular-nums input-mobile"
+              className="w-full min-h-10 rounded-xl border border-input bg-background px-3 text-sm tabular-nums input-mobile aria-invalid:border-destructive"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Участников у Free-владельца</span>
+            <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Участников в такой поездке</span>
             <input
               type="number"
               min={1}
-              max={1000}
+              max={1000000}
+              inputMode="numeric"
+              aria-invalid={limits.freeMemberLimit === null}
+              aria-describedby={invalidLimits ? "limits-error" : undefined}
               value={freeMemberLimit}
               onChange={(e) => setFreeMemberLimit(e.target.value)}
-              className="w-full min-h-10 rounded-xl border border-input bg-background px-3 text-sm tabular-nums input-mobile"
+              className="w-full min-h-10 rounded-xl border border-input bg-background px-3 text-sm tabular-nums input-mobile aria-invalid:border-destructive"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Алерты ИИ: вызовов/сутки</span>
+            <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Запросов к ИИ в сутки</span>
             <input
               type="number"
               min={0}
               max={1000000}
+              inputMode="numeric"
+              aria-invalid={limits.aiAlertCallsPerDay === null}
+              aria-describedby={invalidLimits ? "limits-error" : undefined}
               value={aiAlertCalls}
               onChange={(e) => setAiAlertCalls(e.target.value)}
-              className="w-full min-h-10 rounded-xl border border-input bg-background px-3 text-sm tabular-nums input-mobile"
+              className="w-full min-h-10 rounded-xl border border-input bg-background px-3 text-sm tabular-nums input-mobile aria-invalid:border-destructive"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Алерты ИИ: токенов/сутки</span>
+            <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Токенов ИИ в сутки</span>
             <input
               type="number"
               min={0}
               max={1000000}
+              inputMode="numeric"
+              aria-invalid={limits.aiAlertTokensPerDay === null}
+              aria-describedby={invalidLimits ? "limits-error" : undefined}
               value={aiAlertTokens}
               onChange={(e) => setAiAlertTokens(e.target.value)}
-              className="w-full min-h-10 rounded-xl border border-input bg-background px-3 text-sm tabular-nums input-mobile"
+              className="w-full min-h-10 rounded-xl border border-input bg-background px-3 text-sm tabular-nums input-mobile aria-invalid:border-destructive"
             />
           </label>
         </div>
         <p className="text-[10px] text-muted-foreground -mt-1">
-          0 = алерт выключен. При превышении порога юзером придёт уведомление в колокольчик (не чаще раза в сутки).
+          Если пользователь превысит порог запросов или токенов ИИ, вы получите уведомление раз в сутки. Ноль отключает соответствующее уведомление.
         </p>
 
         <label className="space-y-1 block">

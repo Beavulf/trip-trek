@@ -13,6 +13,17 @@ function memoryStorage(): DraftStorage & { dump(): Record<string, string> } {
 }
 
 describe("form-draft", () => {
+  it("дневник сохраняет день и разделяет форму, пользователя и поездку", () => {
+    const st = memoryStorage();
+    const key = draftKey("journal-page", "t", "u");
+    const entry = { content: "запись", dayId: "d", mood: "😊" };
+    writeDraft(key, entry, st);
+    expect(readDraft(key, st)).toEqual(entry);
+    expect(readDraft(draftKey("journal", "t", "u"), st)).toBeNull();
+    expect(readDraft(draftKey("journal-page", "t", "other"), st)).toBeNull();
+    expect(readDraft(draftKey("journal-page", "other", "u"), st)).toBeNull();
+  });
+
   it("пишет и читает черновик, ключ привязан к поездке и юзеру", () => {
     const st = memoryStorage();
     const k = draftKey("expense", "t1", "u1");

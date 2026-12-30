@@ -18,7 +18,8 @@ import {
 } from "react";
 import { MapContainer, TileLayer } from "react-leaflet";
 import L from "leaflet";
-import { TILE_LAYERS, type MapLayerKey } from "@/lib/map-layers";
+import type { useMapTiles } from "./use-map-tiles";
+import { TILE_LAYERS } from "@/lib/map-layers";
 
 export interface MapPoint {
   lat: number;
@@ -29,7 +30,7 @@ export interface MapCanvasHandle {
   /** Полёт к точке; итоговый зум = max(текущий, zoomBoost). */
   focusOn(point: MapPoint, opts?: { zoomBoost?: number; duration?: number }): void;
   /** Подогнать вид под точки мгновенно (без анимации) — стартовый вид и «весь маршрут». */
-  fitPoints(points: MapPoint[], opts?: { padding?: [number, number] }): void;
+  fitPoints(points: MapPoint[]): void;
   /** Полёт с автозумом под точки (город); одна точка — полёт к ней не ниже minZoom. */
   flyToPoints(points: MapPoint[], minZoom: number): void;
   /** Мгновенный шаг зума (кнопки +/−). */
@@ -39,14 +40,9 @@ export interface MapCanvasHandle {
 }
 
 interface MapCanvasProps {
-  layer: MapLayerKey;
+  tiles: ReturnType<typeof useMapTiles>;
   center: MapPoint;
   zoom: number;
-  /**
-   * Ошибка загрузки тайла (GFW/слабый интернет рвут OSM-подложку целыми
-   * экранами). Потребитель считает окно ошибок и решает, менять ли слой.
-   */
-  onTileError?: () => void;
   /** Полноэкранный режим: контейнер меняется — пересчитать размер после css-перехода */
   fullscreen?: boolean;
   /**
@@ -59,24 +55,38 @@ interface MapCanvasProps {
   children?: ReactNode;
 }
 
+// Оставляем место под города сверху, кнопки справа и список мест снизу.
+// Асимметричные поля сохраняют масштаб на узком экране.
+const routePadding: L.FitBoundsOptions = {
+  paddingTopLeft: [28, 102],
+  paddingBottomRight: [78, 144],
+};
+
 /** Полёт к точкам с автозумом; одна точка — просто полёт не ниже minZoom. */
 function flyToPts(map: L.Map, pts: MapPoint[], minZoom: number) {
   if (pts.length === 0) return;
+  const animate = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (pts.length === 1) {
-    map.flyTo([pts[0].lat, pts[0].lng], Math.max(map.getZoom(), minZoom), { duration: 0.8 });
+    map.flyTo([pts[0].lat, pts[0].lng], Math.max(map.getZoom(), minZoom), { duration: 0.8, animate });
     return;
   }
   map.flyToBounds(L.latLngBounds(pts.map((p) => [p.lat, p.lng] as [number, number])), {
-    duration: 0.8,
-    padding: [48, 48],
+    duration: 0.8, animate,
+    ...routePadding,
   });
 }
 
 export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function MapCanvas(
-  { layer, center, zoom, fullscreen, active = true, className, children, onTileError },
+  { tiles, center, zoom, fullscreen, active = true, className, children },
   ref
 ) {
+  const { layer } = tiles;
   const mapRef = useRef<L.Map | null>(null);
+  const [instance, setInstance] = useState<L.Map | null>(null);
+  const bindMap = useCallback((map: L.Map | null) => {
+    mapRef.current = map;
+    setInstance(map);
+  }, []);
   // Готовность инстанса и очередь команд: до готовности команды копятся,
   // после — исполняются немедленно; порядок вызовов сохраняется.
   const queueRef = useRef<Array<(m: L.Map) => void>>([]);
@@ -91,15 +101,19 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     queued.forEach((fn) => fn(map));
   }, []);
 
-  // Колесо мыши зумит только на десктопе (на мобильном колесо нет, а страница не должна скроллиться «в карту»)
-  const [isDesktop, setIsDesktop] = useState(false);
+  // React Leaflet читает scrollWheelZoom только при создании карты. Смена ширины требует
+  // явного переключения: прежний старт с false оставлял колесо выключенным и на компьютере.
   useEffect(() => {
+    if (!instance) return;
     const mq = window.matchMedia("(min-width: 641px)");
-    const onChange = () => setIsDesktop(mq.matches);
-    onChange();
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, []);
+    const sync = () => {
+      if (mq.matches) instance.scrollWheelZoom.enable();
+      else instance.scrollWheelZoom.disable();
+    };
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [instance]);
 
   // Возврат на вкладку: display:none обнулял размеры контейнера — пересчитываем
   // и только потом выпускаем накопленные за время скрытности команды (стартовый
@@ -113,42 +127,37 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     flushQueue();
   }, [active, flushQueue]);
 
-  // Дожидаемся инстанса карты (появляется асинхронно, иногда позже спиннера
-  // загрузки), исполняем накопленные команды и вешаем заморозку анимаций:
-  // пока карту тащат — «постоянные» анимации (пульс пинов, бегущий пунктир)
-  // замирают, иначе repaint каждого кадра складывается с тайлами и лагает drag.
+  // Ссылка MapContainer появляется после создания контекста. Ожидание 250 мс
+  // давало вспышку исходного масштаба перед подгонкой маршрута.
   useEffect(() => {
-    let tries = 0;
-    const iv = setInterval(() => {
-      const map = mapRef.current;
-      if (map) {
-        clearInterval(iv);
-        readyRef.current = true;
-        const el = map.getContainer();
-        map.on("movestart", () => el.classList.add("map-anim-paused"));
-        map.on("moveend", () => el.classList.remove("map-anim-paused"));
-        if (activeRef.current) flushQueue();
-      } else if (++tries > 40) {
-        clearInterval(iv);
-      }
-    }, 250);
+    const map = instance;
+    if (!map) return;
+    readyRef.current = true;
+    const el = map.getContainer();
+    const pause = () => el.classList.add("map-anim-paused");
+    const resume = () => el.classList.remove("map-anim-paused");
+    map.on("movestart", pause);
+    map.on("moveend", resume);
+    if (activeRef.current) flushQueue();
     return () => {
-      clearInterval(iv);
+      map.off("movestart", pause);
+      map.off("moveend", resume);
       readyRef.current = false;
     };
-  }, [flushQueue]);
+  }, [instance, flushQueue]);
 
   useImperativeHandle(ref, () => ({
     focusOn(point, opts) {
       const run = (m: L.Map) => {
         m.flyTo([point.lat, point.lng], Math.max(m.getZoom(), opts?.zoomBoost ?? 15), {
           duration: opts?.duration ?? 0.7,
+          animate: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
         });
       };
       if (readyRef.current && activeRef.current && mapRef.current) run(mapRef.current);
       else queueRef.current.push(run);
     },
-    fitPoints(points, opts) {
+    fitPoints(points) {
       const run = (m: L.Map) => {
         // сразу после выхода из полного экрана размер мог измениться,
         // а fitBounds считает его сам — пересчитываем принудительно
@@ -159,7 +168,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
           return;
         }
         m.fitBounds(L.latLngBounds(points.map((p) => [p.lat, p.lng] as [number, number])), {
-          padding: opts?.padding ?? [48, 48],
+          ...routePadding,
           animate: false,
         });
       };
@@ -178,7 +187,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     getCenter() {
       const m = mapRef.current;
       if (!m) return null;
-      const c = m.getCenter();
+      const c = m.getCenter().wrap();
       return { lat: c.lat, lng: c.lng };
     },
   }), []);
@@ -187,21 +196,21 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   // пересчитываем размер после css-перехода, иначе тайлы не дорастянутся.
   useEffect(() => {
     const map = mapRef.current;
-    if (!fullscreen || !map) return;
+    if (!active || !map) return;
     const t1 = setTimeout(() => map.invalidateSize(), 80);
     const t2 = setTimeout(() => map.invalidateSize(), 420);
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
     };
-  }, [fullscreen]);
+  }, [fullscreen, active]);
 
   return (
     <MapContainer
-      ref={mapRef}
+      ref={bindMap}
       center={[center.lat, center.lng]}
       zoom={zoom}
-      scrollWheelZoom={isDesktop}
+      scrollWheelZoom={false}
       zoomControl={false}
       // Штатная плашка Leaflet наезжала на рейку мест. Источники подписаны
       // в trip-map.tsx (MAP_CREDIT): без подписи OSM и Esri подложку использовать нельзя
@@ -209,10 +218,11 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
       className={className ?? "w-full h-full bg-muted"}
     >
       <TileLayer
-        key={layer}
+        key={tiles.tileKey}
         url={TILE_LAYERS[layer].url}
         keepBuffer={4}
-        eventHandlers={onTileError ? { tileerror: () => onTileError() } : undefined}
+        eventHandlers={tiles.handlers}
+        maxNativeZoom={layer === "light" || layer === "dark" ? 16 : 19}
       />
       {children}
     </MapContainer>

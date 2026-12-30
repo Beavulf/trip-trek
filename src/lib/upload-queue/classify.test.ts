@@ -7,6 +7,12 @@ describe("classifyUploadResponse", () => {
     expect(classifyUploadResponse(200, { id: "p1" })).toEqual({ kind: "ok", photo: { id: "p1" } });
   });
 
+  it("пустой ответ и конфликт без подтверждённого дубля не удаляют задание", () => {
+    expect(classifyUploadResponse(200, null).kind).toBe("retry");
+    expect(classifyUploadResponse(200, { error: "Сбой" }).kind).toBe("retry");
+    expect(classifyUploadResponse(409, { error: "Конфликт" }).kind).toBe("permanent");
+  });
+
   it("409 — дубль, то есть успех для очереди", () => {
     expect(classifyUploadResponse(409, { error: "Это фото уже загружено в поездку", duplicateOf: "x" })).toEqual({
       kind: "duplicate",

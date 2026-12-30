@@ -48,7 +48,27 @@ export interface AdminStats {
   };
 }
 
-/** Сводка админки: и для «Обзора», и для бейджей в шапке. Опрашивается только у админов. */
+// Обе версии обновляются после действий администратора через общий префикс admin-stats.
+const statsPolicy = {
+  staleTime: 60_000,
+  refetchInterval: 120_000,
+  refetchOnWindowFocus: true,
+};
+
+export function useAdminFeedbackCount(enabled: boolean) {
+  return useQuery<number>({
+    queryKey: ["admin-stats", "feedback-count"],
+    queryFn: async () => {
+      const r = await fetch("/api/admin/stats?summary=feedback");
+      if (!r.ok) throw new Error("fetch feedback count failed");
+      return (await r.json()).feedback.new;
+    },
+    enabled,
+    ...statsPolicy,
+  });
+}
+
+/** Полная сводка для админки. */
 export function useAdminStats(enabled: boolean) {
   return useQuery<AdminStats>({
     queryKey: ["admin-stats"],
@@ -58,8 +78,6 @@ export function useAdminStats(enabled: boolean) {
       return r.json();
     },
     enabled,
-    staleTime: 60_000,
-    refetchInterval: 120_000,
-    refetchOnWindowFocus: true,
+    ...statsPolicy,
   });
 }

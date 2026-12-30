@@ -53,7 +53,8 @@ interface RunnerProps {
 }
 
 function TourRunner({ area, tab, splitScreen, hasTrip, role, ready, beforeOpen, runAction }: RunnerProps) {
-  const { state, status, commit } = useOnboarding();
+  const { userId, state, status, commit } = useOnboarding();
+  const offered = useRef<string | null>(null);
   const [open, setOpen] = useState<OpenTour | null>(null);
   const cooldownUntil = useRef(0);
   const requested = useTourStore((s) => s.requested);
@@ -95,9 +96,15 @@ function TourRunner({ area, tab, splitScreen, hasTrip, role, ready, beforeOpen, 
     if (def) begin(def, true);
   }, [requested, ready, status, begin, clearRequest]);
 
-  // Автозапуск: что-то из непройденного, с паузой после показа экрана
+  // В дороге нельзя внезапно закрывать картой обучения маршрут или форму.
+  // Предложение не перехватывает фокус и исчезает при уходе из раздела.
   useEffect(() => {
-    if (status !== "authenticated" || open || requested) return;
+    if (!ready || !userId || status !== "authenticated" || open || requested) return;
+    const key = `tt-tour-offer:${userId}:${area}:${state.resetAt ?? ""}:${state.snoozedUntil ?? ""}`;
+    if (offered.current === key) return;
+    try {
+      if (sessionStorage.getItem(key)) return;
+    } catch { /* без хранилища подсказку ограничит offered */ }
     const id = pickAutoTour({
       state,
       area,
@@ -110,9 +117,24 @@ function TourRunner({ area, tab, splitScreen, hasTrip, role, ready, beforeOpen, 
     });
     const def = id ? getTour(id) : undefined;
     if (!def) return;
-    const timer = window.setTimeout(() => begin(def, false), AUTO_OPEN_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [status, open, requested, state, area, tab, splitScreen, hasTrip, role, begin]);
+    let notice: string | number | undefined;
+    const timer = window.setTimeout(() => {
+      if (document.hidden || document.querySelector('[aria-modal="true"]') ||
+          document.activeElement?.matches("input, textarea, [contenteditable=true]")) return;
+      offered.current = key;
+      try { sessionStorage.setItem(key, "1"); } catch { /* приватный режим */ }
+      notice = toast(def.title, {
+        className: "tt-tour-offer",
+        duration: 8000,
+        position: "bottom-left",
+        action: { label: "Показать", onClick: () => begin(def, false) },
+      });
+    }, AUTO_OPEN_DELAY_MS);
+    return () => {
+      window.clearTimeout(timer);
+      if (notice !== undefined) toast.dismiss(notice);
+    };
+  }, [ready, userId, status, open, requested, state, area, tab, splitScreen, hasTrip, role, begin]);
 
   const onExit = useCallback(
     (exit: TourExit) => {

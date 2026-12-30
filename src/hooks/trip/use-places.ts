@@ -37,19 +37,24 @@ export function useUpdatePlace() {
 export function useCreatePlace() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (data: PlaceCreateInput) => {
+    mutationFn: async (data: PlaceCreateInput & { tripId: string }) => {
       const r = await fetch("/api/places", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...data, tripId: getTripId() }),
+        body: JSON.stringify(data),
       });
       if (!r.ok) {
         const err = await r.json().catch(() => ({}));
-        throw new Error(err.error || "create place failed");
+        if (r.status === 401 || r.status === 403) throw new Error("Сейчас нет доступа к изменению маршрута.");
+        if (r.status === 400) throw new Error("Проверьте выбранный день и данные места.");
+        throw new Error(err.error || "Не удалось записать место. Повторите попытку.");
       }
       return r.json();
     },
-    onSuccess: () => invalidateRouteData(qc),
+    onSuccess: (data) => {
+      if (data.firstUserPlaceAdded) trackFirstUserPlaceAdded();
+      invalidateRouteData(qc);
+    },
   });
 }
 
@@ -69,7 +74,7 @@ export function useDeletePlace() {
       await qc.cancelQueries({ queryKey: key });
       const data = qc.getQueryData<{ days: { places: PlaceLike[] }[] }>(key);
       const removed = data?.days.flatMap((d) => d.places).find((p) => p.id === id) ?? null;
-      return { removed };
+      return { removed, tripId: key[1] };
     },
     onSuccess: (_res, _id, ctx) => {
       invalidateRouteData(qc);
@@ -92,7 +97,7 @@ export function useDeletePlace() {
             fetch("/api/places", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ ...placeRestorePayload(removed), tripId: getTripId() }),
+              body: JSON.stringify({ ...placeRestorePayload(removed), tripId: ctx.tripId }),
             })
               .then(async (r) => {
                 if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error || `Ошибка ${r.status}`);

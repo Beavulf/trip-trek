@@ -1,0 +1,120 @@
+import {
+  forgetOfflineTrip, notifyOfflineChange, offlineGeneration, readOfflineUser, travelPackKey,
+} from "./offline-copy";
+import { timeSortRank } from "./time-of-day";
+
+function text(value: unknown): string {
+  if (typeof value !== "string") throw new Error("Не удалось прочитать данные поездки");
+  return value;
+}
+
+function date(value: unknown) {
+  if (!Number.isFinite(Date.parse(text(value)))) throw new Error("Не удалось прочитать дату");
+  return text(value);
+}
+
+function list(value: unknown) {
+  if (!Array.isArray(value)) throw new Error("Список недоступен");
+  return value as Record<string, unknown>[];
+}
+
+// Явный список полей. Не сохраняем брони, ссылки, контакты, заметки и цены.
+// Повторяем разбор и при чтении, чтобы повреждённая запись не сломала «Инфо».
+function project(days: unknown, stays: unknown, phrases: unknown) {
+  return {
+    days: list(days).map((d, index) => ({
+      dayNumber: Number.isSafeInteger(d.dayNumber) && Number(d.dayNumber) > 0 ? Number(d.dayNumber) : index + 1,
+      date: date(d.date), city: text(d.city), title: text(d.title),
+      places: list(d.places).map(p => ({
+        name: text(p.name), address: text(p.address ?? ""), timeOfDay: text(p.timeOfDay ?? ""),
+        lat: Number.isFinite(p.lat) ? Number(p.lat) : null,
+        lng: Number.isFinite(p.lng) ? Number(p.lng) : null,
+      })).sort((a,b) => timeSortRank(a.timeOfDay) - timeSortRank(b.timeOfDay)),
+    })),
+    stays: list(stays).map(s => ({
+      name: text(s.name), nameLocal: text(s.nameLocal ?? ""), address: text(s.address ?? ""),
+      city: text(s.city ?? ""), checkIn: date(s.checkIn), checkOut: date(s.checkOut),
+      checkInTime: text(s.checkInTime ?? ""), checkOutTime: text(s.checkOutTime ?? ""),
+    })),
+    phrases: list(phrases).map(p => ({
+      ru: text(p.ru), cn: text(p.cn), pinyin: text(p.pinyin ?? ""), language: text(p.language ?? ""),
+    })),
+  };
+}
+
+export { project as projectTravelPack };
+
+export type TravelPack = ReturnType<typeof project> & { saved: string; title: string; canEdit: boolean; currency: string };
+
+export function travelPackSource(tripId: string, userId: string) {
+  try {
+    if (!userId || readOfflineUser<{ id: string }>()?.id !== userId) return null;
+    return localStorage.getItem(travelPackKey(tripId));
+  } catch {
+    return null;
+  }
+}
+
+export function parseTravelPack(raw: string | null, tripId: string, userId: string): TravelPack | null {
+  if (!raw) return null;
+  try {
+    const row = JSON.parse(raw);
+    if (row.userId !== userId || row.tripId !== tripId) return null;
+    return { canEdit: row.canEdit === true, currency: text(row.currency), saved: date(row.saved), title: text(row.title), ...project(row.days, row.stays, row.phrases) };
+  } catch {
+    return null;
+  }
+}
+
+export type SavedTrip = { tripId: string; title: string; saved: string };
+
+// Каталог строится из самих снимков. Отзыв доступа, выход и обновление
+// в другом окне не оставляют отдельного списка с названиями старых поездок.
+export function otherSavedTrips(userId: string, activeTripId: string): SavedTrip[] {
+  if (!userId || readOfflineUser<{ id: string }>()?.id !== userId) return [];
+  const prefix = travelPackKey("");
+  const trips: SavedTrip[] = [];
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(prefix)) continue;
+      const tripId = key.slice(prefix.length);
+      if (!tripId || tripId === activeTripId) continue;
+      const pack = parseTravelPack(localStorage.getItem(key), tripId, userId);
+      if (pack) trips.push({ tripId, title: pack.title, saved: pack.saved });
+    }
+  } catch {
+    return [];
+  }
+  return trips.sort((a, b) => Date.parse(b.saved) - Date.parse(a.saved));
+}
+
+export async function saveTravelPack(tripId: string, userId: string, signal: AbortSignal, canEdit = false) {
+  const started = offlineGeneration();
+  const valid = () => userId && tripId && !signal.aborted && started === offlineGeneration()
+    && readOfflineUser<{ id: string }>()?.id === userId;
+  if (!valid()) throw new Error("Проверьте доступ к хранилищу и войдите снова");
+
+  const requests = ["route", "lodgings", "phrases"].map(async path => {
+    const response = await fetch(`/api/${path}?tripId=${encodeURIComponent(tripId)}`, { cache: "no-store", signal });
+    if ([401,403,404].includes(response.status)) {
+      if (valid()) forgetOfflineTrip(tripId);
+      throw new Error("Поездка недоступна");
+    }
+    if (!response.ok) throw new Error("Сервис временно недоступен");
+    return response.json();
+  });
+
+  // Все три ответа принадлежат одной версии копии. При ошибке любого оставляем прежнюю.
+  const [route, stays, phrases] = await Promise.all(requests);
+  const pack = {
+    userId, tripId, canEdit, currency: text(route.meta.currency), saved: new Date().toISOString(), title: text(route.meta.title),
+    ...project(route.days, stays, phrases),
+  };
+  if (!valid()) throw new Error("Проверьте доступ к поездке");
+  try {
+    localStorage.setItem(travelPackKey(tripId), JSON.stringify(pack));
+  } catch {
+    throw new Error("Проверьте свободное место и доступ к хранилищу");
+  }
+  notifyOfflineChange();
+}

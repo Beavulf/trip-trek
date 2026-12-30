@@ -14,6 +14,7 @@ export interface GroupModel {
   status: "loading" | "error" | "ready";
   /** HTTP-статус ошибки: 403/404 — группы нет или нет доступа (в отличие от сбоя сети) */
   errorStatus: number | null;
+  refreshFailed: boolean;
   refetch: () => void;
   group: SplitGroupDTO | null;
   expenses: SplitExpenseDTO[];
@@ -31,32 +32,32 @@ export interface GroupModel {
   debts: Debt[];
   myOwe: number;
   myOwed: number;
-  myBalance: number;
 }
 
 const EMPTY_MAP = new Map<string, SplitMemberDTO>();
 const EMPTY_BAL = new Map<string, number>();
 
 export function useGroupModel(groupId: string): GroupModel {
-  const groupQ = useSplitGroup(groupId);
-  const ledgerQ = useSplitLedger(groupId);
-  const group = groupQ.data ?? null;
-  const ledger = ledgerQ.data;
+  const { data: group, error: groupError, isPaused: groupPaused, refetch: refetchGroup } = useSplitGroup(groupId);
+  const { data: ledger, error: ledgerError, isPaused: ledgerPaused, refetch: refetchLedger } = useSplitLedger(groupId);
 
   return useMemo<GroupModel>(() => {
-    const status = groupQ.isError || ledgerQ.isError ? "error" : group && ledger ? "ready" : "loading";
-    const failure = groupQ.error ?? ledgerQ.error;
+    // Потеря доступа важнее сетевого сбоя второго запроса. В этом случае кэш показывать нельзя.
+    const denied = [groupError, ledgerError].find((e) => e instanceof SplitApiError && [401, 403, 404].includes(e.status));
+    const failure = denied ?? groupError ?? ledgerError;
     const errorStatus = failure instanceof SplitApiError ? failure.status : null;
+    const failed = !!failure || groupPaused || ledgerPaused;
     const refetch = () => {
-      void groupQ.refetch();
-      void ledgerQ.refetch();
+      void refetchGroup();
+      void refetchLedger();
     };
-    if (!group || !ledger) {
+    if (denied || !group || !ledger) {
       return {
-        status,
+        status: failed ? "error" : "loading",
         errorStatus,
+        refreshFailed: false,
         refetch,
-        group,
+        group: null,
         expenses: [],
         payments: [],
         recurrings: [],
@@ -68,7 +69,6 @@ export function useGroupModel(groupId: string): GroupModel {
         debts: [],
         myOwe: 0,
         myOwed: 0,
-        myBalance: 0,
       };
     }
     const membersById = new Map(group.members.map((m) => [m.id, m]));
@@ -76,8 +76,10 @@ export function useGroupModel(groupId: string): GroupModel {
     const debts = pairDebts(ledger.expenses, ledger.payments);
     const totals = myTotals(debts, group.myMemberId);
     return {
-      status,
+      // При временном сбое сохраняем экран и незавершённый ввод в открытой форме.
+      status: "ready",
       errorStatus,
+      refreshFailed: failed,
       refetch,
       group,
       expenses: ledger.expenses,
@@ -91,9 +93,6 @@ export function useGroupModel(groupId: string): GroupModel {
       debts,
       myOwe: totals.owe,
       myOwed: totals.owed,
-      myBalance: balances.get(group.myMemberId) ?? 0,
     };
-    // groupQ/ledgerQ — объекты нового вида на каждый рендер; зависим от данных и флагов ошибки
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [group, ledger, groupQ.isError, ledgerQ.isError]);
+  }, [group, ledger, groupError, ledgerError, groupPaused, ledgerPaused, refetchGroup, refetchLedger]);
 }

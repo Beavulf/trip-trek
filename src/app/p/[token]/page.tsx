@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { db } from "@/lib/db";
 import { PUBLIC_PHOTO_ORDER, encodePhotoCursor } from "@/lib/public-photos";
-import { PUBLIC_PHOTO_WHERE, isShareExpired } from "@/lib/public-share";
+import { PUBLIC_PHOTO_WHERE, isShareExpired, publicPhotoUrls } from "@/lib/public-share";
 import { ExpiredLink } from "@/components/public/expired-link";
 import { PublicTripView, type PublicTrip } from "@/components/public/public-trip-view";
 
@@ -62,8 +62,6 @@ const findSharedTrip = cache(async (token: string) =>
         take: FIRST_BATCH,
         select: {
           id: true,
-          url: true,
-          thumbUrl: true,
           width: true,
           height: true,
           caption: true,
@@ -91,9 +89,10 @@ export async function generateMetadata({ params }: { params: Promise<{ token: st
     ? `${trip.destination} · ${trip._count.photos} фото из путешествия — маршрут, места и кадры`
     : "Публичная страница путешествия";
   // Для карточки в мессенджере — лучший кадр, а не случайный первый (в начале дня 1 часто билеты)
-  const ogImage =
-    (trip?.photos.find((p) => p.isFavorite && p.thumbUrl) ?? trip?.photos.find((p) => p.thumbUrl))?.thumbUrl ?? undefined;
+  const cover = trip?.photos.find((p) => p.isFavorite) ?? trip?.photos[0];
+  const ogImage = cover ? publicPhotoUrls(token, cover.id).thumbUrl : undefined;
   return {
+    referrer: "no-referrer",
     title,
     description,
     robots: { index: false, follow: false }, // ссылка личная, индексировать нечего
@@ -126,6 +125,7 @@ export default async function PublicTripPage({ params }: { params: Promise<{ tok
     endDate: trip.endDate?.toISOString() ?? null,
     totalDays: trip.totalDays,
     allowDownload: trip.shareAllowDownload,
+    expiresAt: trip.shareExpiresAt?.toISOString() ?? null,
     hearts: trip.shareHearts,
     photosTotal: trip._count.photos,
     // Откуда клиенту докачивать остальное: курсор считаем здесь, чтобы формат порядка
@@ -150,8 +150,7 @@ export default async function PublicTripPage({ params }: { params: Promise<{ tok
     })),
     photos: trip.photos.map((p) => ({
       id: p.id,
-      url: p.url,
-      thumbUrl: p.thumbUrl ?? p.url,
+      ...publicPhotoUrls(token, p.id),
       width: p.width,
       height: p.height,
       caption: p.caption,
@@ -164,5 +163,5 @@ export default async function PublicTripPage({ params }: { params: Promise<{ tok
     })),
   };
 
-  return <PublicTripView trip={view} token={token} />;
+  return <PublicTripView key={token} trip={view} token={token} />;
 }

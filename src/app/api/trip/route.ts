@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
   const trip = await db.trip.findUnique({ where: { id: tripId } });
   if (!trip) return NextResponse.json({ error: "Trip not found" }, { status: 404 });
 
-  const [members, days, visitedByDay, totalPlaces, visitedPlaces, expenseAgg, expenseRefs, photos, journals] =
+  const [members, days, visitedByDay, totalPlaces, expenseAgg, expenseRefs, photos, journals] =
     await Promise.all([
       db.tripMember.findMany({
         where: { tripId },
@@ -46,12 +46,11 @@ export async function GET(req: NextRequest) {
           title: true,
           summary: true,
           accentColor: true,
-          _count: { select: { places: true, photos: true, expenses: true } },
+          _count: { select: { places: true } },
         },
       }),
       db.place.groupBy({ by: ["dayId"], _count: { _all: true }, where: { tripId, status: "visited" } }),
       db.place.count({ where: { tripId } }),
-      db.place.count({ where: { tripId, status: "visited" } }),
       // P1 #5: settlement (переводы между участниками) не считается тратой;
       // aggregate вместо findMany со всеми строками — нужен только итог
       db.expense.aggregate({
@@ -65,6 +64,9 @@ export async function GET(req: NextRequest) {
       db.journalEntry.count({ where: { tripId } }),
     ]);
 
+  // Группы покрывают все посещённые места с тем же tripId. Суммируем
+  // именно их, не связывая общий счётчик с результатом отдельного запроса дней.
+  const visitedPlaces = visitedByDay.reduce((sum, day) => sum + day._count._all, 0);
   const totalSpent = expenseAgg._sum.amount ?? 0;
 
   // Бывшие участники: есть в тратах, но уже не в поездке. Имя/эмодзи/цвет — из профиля

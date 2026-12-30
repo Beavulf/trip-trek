@@ -18,6 +18,7 @@ import {
 import { FOOD_EMOJIS, type ParticipantLite } from "./shared";
 
 interface FoodSheetProps {
+  canEdit: boolean;
   food: FoodItem | null;
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -33,7 +34,7 @@ interface FoodSheetProps {
  * Шторка блюда: просмотр + редактирование всех полей, фото, рейтинг,
  * голоса «хочу попробовать», удаление с возвратом.
  */
-export function FoodSheet({ food, open, onOpenChange, dayCities, participants, currentUserId, priceSym }: FoodSheetProps) {
+export function FoodSheet({ canEdit, food, open, onOpenChange, dayCities, participants, currentUserId, priceSym }: FoodSheetProps) {
   const update = useUpdateFood();
   const upload = useUploadFoodPhoto();
   const del = useDeleteFood();
@@ -42,30 +43,29 @@ export function FoodSheet({ food, open, onOpenChange, dayCities, participants, c
   const [lightbox, setLightbox] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  // Форма редактирования
-  const [name, setName] = useState("");
-  const [nameCn, setNameCn] = useState("");
-  const [description, setDescription] = useState("");
-  const [city, setCity] = useState("");
-  const [place, setPlace] = useState("");
-  const [price, setPrice] = useState("");
-  const [emoji, setEmoji] = useState("🍽️");
-
-  // Пересобираем форму при открытии и при смене блюда
-  useEffect(() => {
-    if (!open || !food) return;
-    setName(food.name);
-    setNameCn(food.nameCn ?? "");
-    setDescription(food.description ?? "");
-    setCity(food.city);
-    setPlace(food.place ?? "");
-    setPrice(food.price ?? "");
-    setEmoji(food.emoji || "🍽️");
-    setConfirmDelete(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, food?.id]);
+  // Родитель монтирует редактор с ключом блюда. Фоновая загрузка не стирает ввод.
+  const [name, setName] = useState(food?.name ?? "");
+  const [nameCn, setNameCn] = useState(food?.nameCn ?? "");
+  const [description, setDescription] = useState(food?.description ?? "");
+  const [city, setCity] = useState(food?.city ?? "");
+  const [place, setPlace] = useState(food?.place ?? "");
+  const [price, setPrice] = useState(food?.price ?? "");
+  const [emoji, setEmoji] = useState(food?.emoji || "🍽️");
 
   if (!open || !food) return null;
+  if (!canEdit) {
+    return (
+      <MobileBottomSheet open={open} onOpenChange={onOpenChange} title={food.name}>
+        <div className="space-y-3 [overflow-wrap:anywhere]">
+          {food.imageUrl && <img src={food.imageUrl} className="max-h-72 w-full rounded-xl object-contain" alt={food.name} />}
+          {food.nameCn && <p className="text-xl">{food.nameCn}</p>}
+          <p className="text-sm text-muted-foreground">{[food.city, food.place, food.price].filter(Boolean).join(" · ")}</p>
+          {food.description && <p className="whitespace-pre-wrap">{food.description}</p>}
+          <p className="text-sm">{food.tried ? "Попробовали" : "В планах"}{food.rating ? ` · ${food.rating} из 5` : ""}</p>
+        </div>
+      </MobileBottomSheet>
+    );
+  }
 
   const pending = update.isPending || upload.isPending || del.isPending;
 

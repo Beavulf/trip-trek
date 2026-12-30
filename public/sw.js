@@ -1,10 +1,35 @@
 // Service Worker для TripTrek — push + умное кэширование + авто-обновление
 // Версия кэша — МЕНЯТЬ ПРИ КАЖДОМ ДЕПЛОЕ!
-const CACHE_VERSION = "v26-10-26-maintenance";
+const CACHE_VERSION = "v26-12-30-mobile";
 const CACHE_NAME = `triptrek-${CACHE_VERSION}`;
-const STATIC_ASSETS = ["/", "/login", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-1024.png"];
+const STATIC_ASSETS = ["/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
-// Установка — кэшируем базовые страницы. БЕЗ self.skipWaiting(): новый SW
+// В dev webpack переиспользует имена чанков. Их нельзя закреплять в кэше между сборками.
+function hashedAsset(url) {
+  return url.origin === self.location.origin && url.pathname.startsWith("/_next/static/") &&
+    /[a-f0-9]{8,}[^/]*\.(js|css|woff2?)$/i.test(url.pathname);
+}
+
+function safeResponse(response) {
+  return response.status === 200 && !response.redirected && response.type === "basic";
+}
+
+// Прямой вход сразу на / может опередить установку SW. По сигналу клиента забираем
+// только общую HTML-оболочку и уже загруженные статические файлы. Данные поездки идут через API.
+async function prepareShell(assets) {
+  const cache = await caches.open(CACHE_NAME);
+  const files = assets.slice(0, 100).map((src) => new URL(src, self.location.origin)).filter(hashedAsset);
+  await Promise.allSettled(["/", ...files.map((url) => url.href)].map(async (path) => {
+    if (await cache.match(path)) return;
+    const shell = path === "/";
+    const response = await fetch(path, { cache: shell ? "no-store" : "force-cache" });
+    if (!safeResponse(response)) return;
+    if (shell ? response.headers.get("content-type")?.includes("text/html")
+      : !response.headers.get("cache-control")?.includes("no-store")) await cache.put(path, response);
+  }));
+}
+
+// Установка — кэшируем значки и манифест. БЕЗ self.skipWaiting(): новый SW
 // ждёт своей очереди, юзер решает сам по тосту «Обновить» (SKIP_WAITING ниже).
 // Раньше skipWaiting в install + reload на controllerchange перезагружали
 // вкладку под руками пользователя и теряли черновики (аудит 2026-10-02).
@@ -14,26 +39,39 @@ self.addEventListener("install", (event) => {
   );
 });
 
-// Активация — удаляем СТАРЫЕ версии кэша + claim всех клиентов
+// После обновления первое открытие может быть уже без сети. Сохраняем одну
+// предыдущую версию с оболочкой, а не только новый кэш со значками.
+async function previousVersions() {
+  return (await caches.keys()).reverse().filter(key => key.startsWith("triptrek-") && key !== CACHE_NAME);
+}
+
+async function pruneVersions() {
+  let retained = false;
+  for (const key of await previousVersions()) {
+    if (!retained && await (await caches.open(key)).match("/")) {
+      retained = true;
+    } else {
+      await caches.delete(key);
+    }
+  }
+}
+
+async function previousAsset(request) {
+  for (const key of await previousVersions()) {
+    const response = await (await caches.open(key)).match(request);
+    if (response) return response;
+  }
+}
+
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((k) => k !== CACHE_NAME) // удаляем все кроме текущего
-          .map((k) => {
-            console.log("[SW] Deleting old cache:", k);
-            return caches.delete(k);
-          })
-      )
-    )
-  );
-  // claim — перехватываем все вкладки сразу
-  self.clients.claim();
+  event.waitUntil(pruneVersions().catch(() => undefined).then(() => self.clients.claim()));
 });
 
 // Обработка сообщения от клиента
 self.addEventListener("message", (event) => {
+  if (event.data?.type === "PREPARE_SHELL" && Array.isArray(event.data.assets)) {
+    event.waitUntil(prepareShell(event.data.assets).catch(() => undefined));
+  }
   if (event.data && event.data.type === "SKIP_WAITING") {
     self.skipWaiting();
   }
@@ -65,16 +103,20 @@ self.addEventListener("push", (event) => {
 // Клик по уведомлению
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const url = event.notification.data?.url || "/";
+  let target = new URL("/", self.location.origin);
+  try {
+    const requested = new URL(event.notification.data?.url || "/", self.location.origin);
+    if (requested.origin === self.location.origin) target = requested;
+  } catch { /* Некорректная ссылка открывает главную. */ }
   event.waitUntil(
     clients.matchAll({ type: "window" }).then((clientList) => {
       for (const client of clientList) {
-        if (client.url.includes(url) && "focus" in client) {
+        if (client.url === target.href && "focus" in client) {
           return client.focus();
         }
       }
       if (clients.openWindow) {
-        return clients.openWindow(url);
+        return clients.openWindow(target.href);
       }
     })
   );
@@ -87,61 +129,42 @@ self.addEventListener("fetch", (event) => {
   // Только GET
   if (request.method !== "GET") return;
 
-  // НИКОГДА не кэшируем:
-  // - API запросы (нужны свежие данные)
-  // - WebSocket
-  // - /socket.io/
+  // Публичная ссылка может быть отозвана в любой момент. Её страница, изображения,
+  // архив, запросы API, uploads и ответы RSC всегда проходят мимо Cache Storage.
   const url = new URL(request.url);
-  if (url.pathname.startsWith("/api/") || url.pathname.includes("/socket.io/")) {
-    return; // Пропускаем — идёт напрямую в сеть
-  }
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/p/") ||
+      url.pathname.startsWith("/uploads/") || url.pathname.startsWith("/api/") ||
+      url.pathname.startsWith("/socket.io/") || request.headers.has("rsc")) return;
 
-  // Uploads — всегда сеть (runtime files; кэш ломал 404 → «Не удалось показать фото»)
-  if (url.pathname.startsWith("/uploads/")) {
-    event.respondWith(
-      fetch(request).catch(() => caches.match(request).then((c) => c || Response.error()))
-    );
-    return;
-  }
+  const navigation = request.mode === "navigate";
+  // Не сохраняем параметры приглашения, сброса пароля, административные страницы и отчёты.
+  // Без сети безопасные ярлыки и день открываются через общую оболочку.
+  // Сами адреса с параметрами не записываем даже при доступной сети.
+  const shortcut = navigation && url.pathname === "/" && /^\?(?:day=[1-9]\d{0,4}|tab=info|tab=itinerary)$/.test(url.search);
+  if (navigation && (url.pathname !== "/" || (url.search && !shortcut))) return;
+  const immutable = hashedAsset(url);
+  const asset = immutable || STATIC_ASSETS.includes(url.pathname);
+  if (!navigation && !asset) return;
 
-  // Для навигационных запросов (страницы) — NETWORK FIRST с fallback на кэш
-  if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          // Кэшируем свежую версию страницы — только успешную: 503-заглушка техработ
-          // не должна стать оффлайн-копией и подменять приложение после окончания работ
-          if (response.ok) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => {
-          // Оффлайн — отдаём кэш
-          return caches.match(request).then((cached) => cached || caches.match("/"));
-        })
-    );
-    return;
-  }
-
-  // Для статики (JS, CSS, изображения) — STALE WHILE REVALIDATE
-  // Показываем кэш сразу, в фоне обновляем
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      const fetchPromise = fetch(request)
-        .then((response) => {
-          // Кэшируем только успешные ответы
-          if (response.status === 200 && response.type === "basic") {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached); // Если сеть упала — отдаём кэш
-
-      // Возвращаем кэш сразу (если есть), иначе ждём сеть
-      return cached || fetchPromise;
-    })
-  );
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME).catch(() => null);
+    const cached = await cache?.match(shortcut ? "/" : request).catch(() => undefined);
+    // В имени чанка уже есть хеш. Повторный запрос каждого файла тормозил слабую сеть.
+    if (immutable && cached) return cached;
+    try {
+      const response = await fetch(request);
+      if (cache && !shortcut && safeResponse(response) && (navigation
+        ? response.headers.get("content-type")?.includes("text/html")
+        : !response.headers.get("cache-control")?.includes("no-store"))) {
+        const copy = response.clone();
+        event.waitUntil(cache.put(request, copy).catch(() => undefined));
+      }
+      return response;
+    } catch {
+      if (cached) return cached;
+      const previous = (navigation || immutable)
+        ? await previousAsset(shortcut ? "/" : request).catch(() => undefined) : undefined;
+      return previous || Response.error();
+    }
+  })());
 });

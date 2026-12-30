@@ -12,10 +12,15 @@ function dayKey(d: Date): string {
 }
 
 // GET /api/admin/stats — сводные цифры для дашборда и бейджей.
-// Один источник: и «Обзор», и бейдж новых отзывов едят один кэш.
+// В шапке приложения нужен только счётчик новых обращений.
 export async function GET(req: NextRequest) {
   const { response } = await requireAdmin(req);
   if (response) return response;
+
+  if (req.nextUrl.searchParams.get("summary") === "feedback") {
+    const count = await db.feedback.count({ where: { status: "new" } });
+    return NextResponse.json({ feedback: { new: count } });
+  }
 
   const since14d = new Date(Date.now() - 13 * 86_400_000);
   since14d.setUTCHours(0, 0, 0, 0);

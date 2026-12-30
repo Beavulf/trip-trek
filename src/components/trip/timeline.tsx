@@ -1,20 +1,25 @@
 "use client";
 
+import { useTabState } from "./tab-memory";
+
+import { SectionCover } from "./section-cover";
+
 import { useTrip, useExpenses, usePhotos, useJournal, useLodgings, useCurrentTripId } from "@/hooks/use-trip";
 import { useRouteDays } from "@/hooks/trip/use-route";
 import { CATEGORY_META, EXPENSE_CATEGORIES, type Day, type Photo } from "@/lib/types";
 import { useTripStore, type TripTab } from "@/lib/trip-store";
-import { BedDouble, BookOpen, Camera, ChevronRight, Images, MapPin, Rss, Wallet } from "lucide-react";
-import { motion, useReducedMotion } from "framer-motion";
+import { BookOpen, ChevronRight, Images, MapPin, Rss, Wallet } from "lucide-react";
+import { useReducedMotion } from "framer-motion";
 import { useMemo, useState } from "react";
 import { cn, plural } from "@/lib/utils";
 import { currencySymbol as curSym } from "@/lib/currencies";
-import { localTodayKey, nightsOf, toDateKey } from "@/lib/lodging";
+import { addDaysKey, nightsOf, toDateKey } from "@/lib/lodging";
 import { MobileBottomSheet } from "./mobile-bottom-sheet";
 import { EmptyHero } from "./empty-hero";
 import { UserAvatar } from "./user-avatar";
 
-type EventType = "place" | "photo" | "expense" | "journal" | "lodging" | "member";
+import { useTodayKey } from "@/hooks/use-today-key";
+import { indexTimeline, timelineDays, type EventType, type TimelineDay } from "./timeline-events";
 
 interface TimelineEvent {
   id: string;
@@ -23,7 +28,6 @@ interface TimelineEvent {
   title: string;
   subtitle?: string;
   meta?: string;
-  icon: typeof MapPin;
   color: string;
   emoji?: string;
   photoUrl?: string;
@@ -95,72 +99,75 @@ const TYPE_META: Record<EventType, { sheetTitle: string; cta: string; emptyTitle
 
 const MAX_EVENTS = 50;
 
-function localIso(d: Date) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
+const clockFormat = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
+const weekdayFormat = new Intl.DateTimeFormat("ru-RU", { weekday: "short" });
+const dateFormat = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" });
+const longDateFormat = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long" });
+const longWeekdayFormat = new Intl.DateTimeFormat("ru-RU", { weekday: "long" });
 
 /** Человекочитаемое время: «2 ч назад», «вчера, 18:40», «пн, 09:15», «12 авг» */
 function relTime(ts: string): string {
   const d = new Date(ts);
   if (isNaN(d.getTime())) return "";
   const diffMin = Math.floor((Date.now() - d.getTime()) / 60000);
-  const hm = d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
   if (diffMin < 1) return "только что";
   if (diffMin < 60) return `${diffMin} мин назад`;
   if (diffMin < 24 * 60) return `${Math.floor(diffMin / 60)} ч назад`;
+  if (diffMin >= 7 * 24 * 60) return dateFormat.format(d);
+  const hm = clockFormat.format(d);
   const now = new Date();
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   const sameDay = (a: Date, b: Date) =>
     a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
   if (sameDay(d, yesterday)) return `вчера, ${hm}`;
-  if (diffMin < 7 * 24 * 60) return `${d.toLocaleDateString("ru-RU", { weekday: "short" })}, ${hm}`;
-  return d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
-}
-
-interface DayGroup {
-  key: string;
-  label: string;
-  weekday: string;
-  dayNo: number | null;
-  isToday: boolean;
-  isYesterday: boolean;
-  counts: Record<EventType, number>;
-  spent: number;
-  events: TimelineEvent[];
+  return `${weekdayFormat.format(d)}, ${hm}`;
 }
 
 export function Timeline() {
   const tripId = useCurrentTripId();
-  const { data: trip, isLoading: tripLoading, isError: tripError, refetch } = useTrip();
+  const { data: trip, isLoading: tripLoading, isError: tripError, isPaused: tripPaused, refetch } = useTrip();
   // Дни с местами — модель чтения /api/route (у слим-дней из /api/trip мест нет)
-  const { data: routeDays } = useRouteDays();
-  const { data: expenses, isLoading: expensesLoading } = useExpenses();
-  const { data: photos, isLoading: photosLoading } = usePhotos();
-  const { data: journals, isLoading: journalsLoading } = useJournal();
-  const { data: lodgings } = useLodgings();
-  const { setActiveTab, openBudget, setSelectedDay } = useTripStore();
-  const [filter, setFilter] = useState<EventType | "all">("all");
-  const [showAll, setShowAll] = useState(false);
-  const [sheetEvent, setSheetEvent] = useState<TimelineEvent | null>(null);
+  const routeQuery = useRouteDays();
+  const expenseQuery = useExpenses();
+  const photoQuery = usePhotos();
+  const journalQuery = useJournal();
+  const lodgingQuery = useLodgings();
+  const routeDays = routeQuery.data;
+  const expenses = expenseQuery.data;
+  const photos = photoQuery.data;
+  const journals = journalQuery.data;
+  const lodgings = lodgingQuery.data;
+  const { setActiveTab, openBudget, setSelectedDay } = useTripStore.getState();
+  const [filter, setFilter] = useTabState<EventType | "all">("filter", "all");
+  const [limit, setLimit] = useTabState("limit", MAX_EVENTS);
+  const [sheetId, setSheetId] = useState<string | null>(null);
   const reduceMotion = useReducedMotion();
 
   const currencySymbol = curSym(trip?.settings?.currency || "USD");
 
-  // Акцент текущего дня — hero перекликается с дашбордом
-  const accent = useMemo(() => {
-    if (!routeDays) return "#f97316";
-    return routeDays.find((d) => d.dayNumber === trip?.currentDayNumber)?.accentColor || "#f97316";
-  }, [routeDays, trip]);
+  const feeds = [
+    { key: "place", label: "маршрут", query: routeQuery },
+    { key: "expense", label: "траты", query: expenseQuery },
+    { key: "photo", label: "фото", query: photoQuery },
+    { key: "journal", label: "дневник", query: journalQuery },
+    { key: "lodging", label: "жильё", query: lodgingQuery },
+  ];
+  const loading = tripLoading || feeds.some(({ query }) => query.isLoading);
+  const unavailable = feeds.filter(({ query }) => query.isError || query.isPaused);
+  const partial = unavailable.length > 0;
 
-  const events = useMemo<TimelineEvent[]>(() => {
-    if (!trip || !routeDays) return [];
+  const todayKey = useTodayKey();
+  const participants = trip?.participants;
+  const { events, stats, todayCount } = useMemo(() => {
     const evts: TimelineEvent[] = [];
+    // Пока виден скелетон, не собираем всю хронику после каждого из пяти ответов.
+    if (loading || !participants || tripError) return indexTimeline(evts, todayKey);
     const photoList = Array.isArray(photos) ? photos : [];
     const expenseList = Array.isArray(expenses) ? expenses : [];
     const journalList = Array.isArray(journals) ? journals : [];
 
-    routeDays.forEach((day) => {
+    routeDays?.forEach((day) => {
       day.places.forEach((p) => {
         if (p.status === "visited") {
           const meta = CATEGORY_META[p.category];
@@ -171,7 +178,6 @@ export function Timeline() {
             title: p.name,
             subtitle: p.description?.slice(0, 90),
             meta: day.city,
-            icon: MapPin,
             color: meta?.color ?? "#f97316",
             emoji: meta?.emoji ?? "📍",
             targetTab: "itinerary",
@@ -193,7 +199,6 @@ export function Timeline() {
         title: p.caption || "Фото",
         subtitle: p.address?.slice(0, 60),
         meta: p.user?.name,
-        icon: Camera,
         color: "#06b6d4",
         emoji: "📸",
         photoUrl: p.url,
@@ -215,7 +220,6 @@ export function Timeline() {
         title: e.description,
         subtitle: `${currencySymbol}${e.amount.toFixed(2)}`,
         meta: e.paidBy?.name,
-        icon: Wallet,
         color: "#10b981",
         emoji: cat?.emoji ?? "💸",
         targetTab: "budget",
@@ -229,7 +233,6 @@ export function Timeline() {
     });
 
     // Лента — хроника: только заселения, которые уже случились
-    const todayKey = localTodayKey();
     (lodgings ?? []).forEach((l) => {
       if (toDateKey(l.checkIn) > todayKey) return;
       const nights = nightsOf(l);
@@ -240,7 +243,6 @@ export function Timeline() {
         title: l.name,
         subtitle: nights > 0 ? `${nights} ${plural(nights, "ночь", "ночи", "ночей")}` : "Без ночёвки",
         meta: l.city ?? undefined,
-        icon: BedDouble,
         color: "#6366f1",
         emoji: "🏨",
         targetTab: "lodging",
@@ -256,7 +258,6 @@ export function Timeline() {
         title: j.content.slice(0, 60) + (j.content.length > 60 ? "…" : ""),
         subtitle: j.mood || undefined,
         meta: j.user?.name,
-        icon: BookOpen,
         color: "#8b5cf6",
         emoji: "📔",
         targetTab: "journal",
@@ -269,15 +270,13 @@ export function Timeline() {
 
     // Вступление в поездку: от joinedAt участника. Владелец (первый день) тоже попадает —
     // это честная точка старта хроники «кто в компании»
-    trip.participants.forEach((p) => {
-      const ts = p.joinedAt ? new Date(p.joinedAt).getTime() : NaN;
-      if (isNaN(ts)) return;
+    participants.forEach((p) => {
+      if (!p.joinedAt) return;
       evts.push({
         id: `member-${p.id}`,
         type: "member",
-        timestamp: p.joinedAt!,
-        title: `присоединился к поездке · ${p.name}`,
-        icon: MapPin,
+        timestamp: p.joinedAt,
+        title: `Новый участник · ${p.name}`,
         color: "#f59e0b",
         emoji: "👋",
         targetTab: undefined,
@@ -285,72 +284,25 @@ export function Timeline() {
       });
     });
 
-    evts.sort((a, b) => {
-      const tsA = new Date(a.timestamp).getTime();
-      const tsB = new Date(b.timestamp).getTime();
-      if (isNaN(tsA) && isNaN(tsB)) return 0;
-      if (isNaN(tsA)) return 1;
-      if (isNaN(tsB)) return -1;
-      return tsB - tsA;
+    return indexTimeline(evts, todayKey);
+  }, [loading, participants, tripError, routeDays, expenses, photos, journals, lodgings, currencySymbol, todayKey]);
+
+  const { groups, remaining } = useMemo(() => {
+    const page = timelineDays(events, filter, limit);
+    const yesterday = addDaysKey(todayKey, -1);
+    const groups = page.groups.map((day) => {
+      const date = new Date(`${day.key}T12:00:00`);
+      const year = day.key.slice(0, 4);
+      return {
+        ...day,
+        label: longDateFormat.format(date) + (year !== todayKey.slice(0, 4) ? ` ${year}` : ""),
+        weekday: longWeekdayFormat.format(date),
+        isToday: day.key === todayKey,
+        isYesterday: day.key === yesterday,
+      };
     });
-
-    return evts;
-  }, [trip, expenses, photos, journals, lodgings, currencySymbol]);
-
-  const stats = useMemo(
-    () => ({
-      place: events.filter((e) => e.type === "place").length,
-      photo: events.filter((e) => e.type === "photo").length,
-      expense: events.filter((e) => e.type === "expense").length,
-      journal: events.filter((e) => e.type === "journal").length,
-      lodging: events.filter((e) => e.type === "lodging").length,
-    }),
-    [events]
-  );
-
-  const filtered = useMemo(() => {
-    if (filter === "all") return events;
-    return events.filter((e) => e.type === filter);
-  }, [events, filter]);
-
-  const displayed = useMemo(
-    () => (showAll ? filtered : filtered.slice(0, MAX_EVENTS)),
-    [filtered, showAll]
-  );
-
-  const groups = useMemo<DayGroup[]>(() => {
-    const todayKey = localIso(new Date());
-    const yKey = localIso(new Date(Date.now() - 24 * 60 * 60 * 1000));
-    const map = new Map<string, DayGroup>();
-    displayed.forEach((e) => {
-      const date = new Date(e.timestamp);
-      if (isNaN(date.getTime())) return;
-      const key = localIso(date);
-      let g = map.get(key);
-      if (!g) {
-        const year = date.getFullYear();
-        const label =
-          date.toLocaleDateString("ru-RU", { day: "numeric", month: "long" }) +
-          (year !== new Date().getFullYear() ? ` ${year}` : "");
-        g = {
-          key,
-          label,
-          weekday: date.toLocaleDateString("ru-RU", { weekday: "long" }),
-          dayNo: null,
-          isToday: key === todayKey,
-          isYesterday: key === yKey,
-          counts: { place: 0, photo: 0, expense: 0, journal: 0, lodging: 0, member: 0 },
-          spent: 0,
-          events: [],
-        };
-        map.set(key, g);
-      }
-      g.events.push(e);
-      g.counts[e.type] += 1;
-      if (e.type === "expense" && e.amount) g.spent += e.amount;
-    });
-    return Array.from(map.values());
-  }, [displayed]);
+    return { groups, remaining: page.remaining };
+  }, [events, filter, limit, todayKey]);
 
   // Привязка календарного дня к «Дню N» поездки — по дате из модели чтения
   const dayByDate = useMemo(() => {
@@ -362,17 +314,10 @@ export function Timeline() {
     return m;
   }, [routeDays]);
 
-  const newest = events[0];
-  const fresh = newest ? Date.now() - new Date(newest.timestamp).getTime() < 24 * 60 * 60 * 1000 : false;
-  const todayCount = useMemo(() => {
-    const todayKey = localIso(new Date());
-    return events.filter((e) => {
-      const d = new Date(e.timestamp);
-      return !isNaN(d.getTime()) && localIso(d) === todayKey;
-    }).length;
-  }, [events]);
-
-  const loading = tripLoading || expensesLoading || photosLoading || journalsLoading;
+  const newest = events[0]?.event;
+  const fresh = newest && Date.now() - events[0].time < 24 * 60 * 60 * 1000;
+  const sheetEvent = sheetId ? events.find(({ event }) => event.id === sheetId)?.event : null;
+  if (sheetId && !loading && !sheetEvent) setSheetId(null);
 
   const jump = (e: TimelineEvent) => {
     if (!e.targetTab) return;
@@ -394,12 +339,12 @@ export function Timeline() {
     );
   }
 
-  if (tripError) {
+  if (tripError || (!trip && tripPaused)) {
     return (
       <div className="space-y-4 animate-fade-up pb-20">
         <div className="rounded-3xl p-5 bg-red-500/10 border border-red-500/20 text-center space-y-2">
           <div className="text-5xl mb-1">⚠️</div>
-          <h1 className="text-lg font-bold">Не удалось загрузить</h1>
+          <h1 className="text-lg font-bold">Не удалось открыть ленту</h1>
           <p className="text-muted-foreground text-sm">Проверь подключение и попробуй снова</p>
           <button
             type="button"
@@ -434,7 +379,7 @@ export function Timeline() {
         ? `${todayCount} ${plural(todayCount, "действие", "действия", "действий")} сегодня`
         : "Хроника действий";
 
-  const compositionLine = (g: DayGroup) => {
+  const compositionLine = (g: TimelineDay<TimelineEvent>) => {
     const parts: string[] = [];
     if (g.counts.place) parts.push(`📍 ${g.counts.place}`);
     if (g.counts.photo) parts.push(`📸 ${g.counts.photo}`);
@@ -446,37 +391,23 @@ export function Timeline() {
   };
 
   return (
-    <div className="space-y-4 animate-fade-up pb-20">
-      {/* Hero: живой статус + фильтры-пилюли в одном блоке */}
-      <section
-        className="rounded-3xl p-5 text-white shadow-xl relative overflow-hidden"
-        style={{ background: `linear-gradient(135deg, ${accent} 0%, #1c1917 100%)` }}
-      >
-        <div className="absolute -bottom-10 -right-6 size-36 rounded-full opacity-10 blur-2xl bg-white" aria-hidden="true" />
-        <div className="relative">
-          <div className="flex items-center gap-2 text-white/80 text-xs mb-2">
-            {fresh && !reduceMotion && (
-              <span className="relative flex size-2" aria-hidden="true">
-                <span className="absolute inline-flex size-full rounded-full bg-emerald-300 opacity-75 animate-ping" />
-                <span className="relative inline-flex size-2 rounded-full bg-emerald-300" />
-              </span>
-            )}
-            {fresh && reduceMotion && <span className="size-2 rounded-full bg-emerald-300" aria-hidden="true" />}
-            <Rss className="size-3.5" />
-            <span>Лента поездки</span>
-            <span className="ml-auto text-white/60">
-              {events.length} {plural(events.length, "действие", "действия", "действий")}
-            </span>
-          </div>
-
-          <h1 className="text-2xl font-bold leading-tight">{heroTitle}</h1>
-
+    <div className="mx-auto max-w-3xl space-y-4 pb-20 [overflow-wrap:anywhere]">
+      {partial && (
+        <div role="status" className="flex flex-wrap items-center gap-2 rounded-2xl border bg-card px-4 py-2 text-sm">
+          <p className="min-w-40 flex-1">Лента неполная. Не удалось обновить {unavailable.map((f) => f.label).join(", ")}.</p>
+          <button type="button" className="min-h-11 px-2 font-semibold text-primary"
+            onClick={() => unavailable.forEach(({ query }) => void query.refetch())}>Повторить</button>
+        </div>
+      )}
+      <SectionCover scene="timeline" label="Лента поездки"
+        title={partial ? "Доступные события" : heroTitle}
+        caption={events.length && events.length !== todayCount ? `В ленте ${events.length} ${plural(events.length, "событие", "события", "событий")}` : undefined}>
           {/* Последнее действие — тап открывает детали */}
           {newest && (
             <button
               type="button"
-              onClick={() => setSheetEvent(newest)}
-              className="mt-2 w-full min-h-11 flex items-center gap-2 rounded-xl bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-left transition-colors active:scale-[0.99] focus-visible:ring-2 focus-visible:ring-white/60"
+              onClick={() => setSheetId(newest.id)}
+              className="w-full min-h-11 flex items-center gap-2 rounded-xl bg-black/25 hover:bg-black/35 px-2.5 py-1.5 text-left transition-colors active:scale-[0.99] focus-visible:ring-2 focus-visible:ring-white/60"
             >
               <UserAvatar
                 name={newest.actor?.name ?? ""}
@@ -487,8 +418,8 @@ export function Timeline() {
                 textClassName="text-[11px]"
               />
               <span className="text-xs text-white/90 truncate">
-                <span className="text-white/60">Последнее:</span>{" "}
-                {newest.actor && (
+                <span className="text-white/90">Последнее</span>{" "}
+                {newest.actor && newest.type !== "member" && (
                   <>
                     <span className="font-medium">{newest.actor.name}</span> ·{" "}
                   </>
@@ -500,7 +431,8 @@ export function Timeline() {
           )}
 
           {/* Фильтры: тап по активной пилюле возвращает «Все» */}
-          <div className="mt-3 grid grid-cols-5 gap-1.5" role="group" aria-label="Фильтр действий">
+          </SectionCover>
+          <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6" role="group" aria-label="Фильтр действий">
             {FILTERS.map((f) => {
               const count = f.key === "all" ? events.length : stats[f.key];
               const active = filter === f.key;
@@ -511,24 +443,21 @@ export function Timeline() {
                   aria-pressed={active}
                   onClick={() => {
                     setFilter(active && f.key !== "all" ? "all" : f.key);
-                    setShowAll(false);
+                    setLimit(MAX_EVENTS);
                   }}
                   className={cn(
-                    "flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 min-h-11 transition-colors active:scale-95 focus-visible:ring-2 focus-visible:ring-white/60",
-                    active ? "bg-white text-stone-900 font-bold shadow" : "bg-white/15 hover:bg-white/25 text-white/90"
+                    "flex flex-wrap items-center justify-center gap-1 rounded-xl px-1 py-1.5 min-h-11 transition-colors active:scale-95",
+                    active ? "bg-primary text-primary-foreground font-bold" : "border bg-card hover:bg-muted"
                   )}
                 >
-                  <span className="text-sm leading-none" aria-hidden="true">{f.emoji}</span>
-                  <span className="text-[13px] leading-none tabular-nums">{count}</span>
-                  <span className="text-[10px] leading-none opacity-80">{f.label}</span>
+                  <span className="text-xs font-medium">{f.label}</span>
+                  <span className="text-xs tabular-nums opacity-80">{count === 0 && unavailable.some((feed) => f.key === "all" || f.key === feed.key) ? "—" : count}</span>
                 </button>
               );
             })}
           </div>
-        </div>
-      </section>
 
-      {groups.length === 0 ? (
+      {groups.length === 0 && partial ? <p className="py-6 text-center text-sm text-muted-foreground">Часть событий пока недоступна.</p> : groups.length === 0 ? (
         /* Пусто: разный текст для «совсем пусто» и «пусто в фильтре» */
         <div className="rounded-2xl border-2 border-dashed border-border py-12 px-4 text-center">
           {events.length === 0 || filter === "all" ? (
@@ -566,7 +495,7 @@ export function Timeline() {
               <button
                 type="button"
                 onClick={() => {
-                  const ev = events.find((e) => e.type === filter);
+                  const ev = events.find(({ event }) => event.type === filter)?.event;
                   if (ev) jump(ev);
                   else
                     setActiveTab(
@@ -602,22 +531,19 @@ export function Timeline() {
                     <span className="text-xs text-muted-foreground capitalize">{g.weekday}</span>
                   )}
                   <span className="ml-auto text-[11px] text-muted-foreground">
-                    {g.events.length} {plural(g.events.length, "действие", "действия", "действий")}
+                    {g.count} {plural(g.count, "действие", "действия", "действий")}
                   </span>
                 </div>
                 {comp && <div className="text-[11px] text-muted-foreground mb-2">{comp}</div>}
 
                 <div className="relative pl-4 ml-3 border-l-2 border-border space-y-2">
-                  {g.events.map((e, idx) => {
+                  {g.events.map((e) => {
                     const isNewest = e.id === newest?.id;
                     return (
-                      <motion.button
+                      <button
                         key={e.id}
                         type="button"
-                        onClick={() => setSheetEvent(e)}
-                        initial={reduceMotion ? false : { opacity: 0, y: 8 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.25, delay: Math.min(idx * 0.03, 0.24) }}
+                        onClick={() => setSheetId(e.id)}
                         className="relative block w-full text-left active:scale-[0.98] transition-transform focus-visible:ring-2 focus-visible:ring-ring rounded-xl"
                       >
                         <span className="absolute -left-[22px] top-2.5 z-10" aria-hidden="true">
@@ -677,13 +603,14 @@ export function Timeline() {
                                 alt={e.title || "Фото"}
                                 className="size-12 rounded-lg object-cover shrink-0"
                                 loading="lazy"
+                                decoding="async"
                               />
                             ) : (
                               <ChevronRight className="size-3.5 shrink-0 opacity-40 mt-1" aria-hidden="true" />
                             )}
                           </div>
                         </div>
-                      </motion.button>
+                      </button>
                     );
                   })}
                 </div>
@@ -691,14 +618,13 @@ export function Timeline() {
             );
           })}
 
-          {!showAll && filtered.length > MAX_EVENTS && (
+          {remaining > 0 && (
             <button
               type="button"
-              onClick={() => setShowAll(true)}
+              onClick={() => setLimit((n) => n + MAX_EVENTS)}
               className="w-full rounded-xl border-2 border-dashed border-border py-3 text-sm font-medium text-muted-foreground hover:border-primary hover:text-primary transition-colors active:scale-95 min-h-11"
             >
-              Показать ещё {filtered.length - MAX_EVENTS}{" "}
-              {plural(filtered.length - MAX_EVENTS, "действие", "действия", "действий")}
+              Показать ещё {Math.min(MAX_EVENTS, remaining)} из {remaining}
             </button>
           )}
         </div>
@@ -707,11 +633,11 @@ export function Timeline() {
       {/* Диалог деталей: полный контекст действия + переход к разделу */}
       <MobileBottomSheet
         open={!!sheetEvent}
-        onOpenChange={(v) => !v && setSheetEvent(null)}
+        onOpenChange={(v) => !v && setSheetId(null)}
         title={sheetEvent ? TYPE_META[sheetEvent.type].sheetTitle : ""}
         titleIcon={sheetEvent ? <span aria-hidden="true">{sheetEvent.emoji}</span> : undefined}
       >
-        {sheetEvent && <EventSheet event={sheetEvent} currencySymbol={currencySymbol} onJump={() => { const ev = sheetEvent; setSheetEvent(null); jump(ev); }} />}
+        {sheetEvent && <EventSheet event={sheetEvent} currencySymbol={currencySymbol} onJump={() => { const ev = sheetEvent; setSheetId(null); jump(ev); }} />}
       </MobileBottomSheet>
     </div>
   );

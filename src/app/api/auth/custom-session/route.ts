@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import jwt from "jsonwebtoken";
-import { getJwtSecret } from "@/lib/api-auth";
+import { getJwtSecret, sessionIsCurrent, type SessionStamp } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 import { isPremiumUser } from "@/lib/premium";
 import { sanitizeState } from "@/lib/onboarding-state";
@@ -16,11 +16,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ user: null });
   }
 
-  let decoded: { id: string; iat?: number };
+  let decoded: SessionStamp & { id: string };
   try {
     const secret = getJwtSecret();
     // algorithms задан жёстко — как в api-auth (только тот формат, каким выдаём)
-    decoded = jwt.verify(token, secret, { algorithms: ["HS256"] }) as { id: string; iat?: number };
+    decoded = jwt.verify(token, secret, { algorithms: ["HS256"] }) as SessionStamp & { id: string };
   } catch {
     // Invalid token
     return NextResponse.json({ user: null });
@@ -36,10 +36,7 @@ export async function GET(req: NextRequest) {
 
     if (!row) return NextResponse.json({ user: null });
 
-    // Пароль сменён после выпуска токена — сессия недействительна. iat в JWT —
-    // СЕКУНДЫ, passwordChangedAt — миллисекунды: сравниваем в секундах, иначе
-    // токен, перевыпущенный в ту же секунду, что смена пароля, считается протухшим.
-    if (row.passwordChangedAt && decoded.iat && decoded.iat < Math.floor(row.passwordChangedAt.getTime() / 1000)) {
+    if (!sessionIsCurrent(decoded, row.passwordChangedAt)) {
       return NextResponse.json({ user: null });
     }
 
@@ -63,10 +60,9 @@ export async function GET(req: NextRequest) {
         createdAt: row.createdAt,
       },
     });
-  } catch (e) {
-    // Сбой БД не должен выглядеть как разлогин: но клиент при не-2xx всё равно
-    // покажет «не авторизован», так что отдаём тот же user:null без 500-шума
-    console.error("[custom-session] DB lookup failed:", e);
-    return NextResponse.json({ user: null });
+  } catch {
+    // user:null означает подтверждённый выход и стирает офлайн-справку на устройстве.
+    console.error("[custom-session] DB lookup failed");
+    return NextResponse.json({ error: "Не удалось проверить сессию" }, { status: 503 });
   }
 }

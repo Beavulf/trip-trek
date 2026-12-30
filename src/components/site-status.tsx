@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
+import { useSiteStatus } from "@/hooks/use-site-status";
 import { Megaphone, Wrench, X } from "lucide-react";
-import { isMaintenanceExempt, type SiteStatus } from "@/lib/maintenance";
+import { isMaintenanceExempt } from "@/lib/maintenance";
 
 // Статус сайта для всех экранов: баннер-объявление («в 23:00 обновление»), заглушка техработ
 // поверх приложения (для не-админов) и подсказка админу, что режим включён.
@@ -24,18 +24,7 @@ function readDismissed(): string | null {
 
 export function SiteStatusLayer() {
   const pathname = usePathname() || "/";
-  const { data } = useQuery<SiteStatus>({
-    queryKey: ["app-status"],
-    queryFn: async () => {
-      const r = await fetch("/api/app-status", { cache: "no-store" });
-      if (!r.ok) throw new Error("status");
-      return r.json();
-    },
-    refetchInterval: (q) => (q.state.data?.maintenance ? 15_000 : 60_000),
-    refetchOnWindowFocus: true,
-    staleTime: 0,
-    retry: false,
-  });
+  const { data } = useSiteStatus(true);
 
   // Работы закончились, пока вкладка висела на заглушке, — перезагружаем страницу целиком:
   // за время работ мог выйти новый билд, старый JS-бандл с новым сервером не дружит

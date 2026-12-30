@@ -28,9 +28,13 @@ export function useDialogA11y<T extends HTMLElement = HTMLDivElement>(
     const previouslyFocused = document.activeElement as HTMLElement | null;
 
     // Фокус внутрь при открытии
-    el?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+    if (!el?.contains(document.activeElement)) el?.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true });
 
     const onKey = (e: KeyboardEvent) => {
+      // Вложенный диалог может быть порталом в body. Родительская ловушка
+      // не должна забирать у него Shift+Tab или закрываться по тому же Escape.
+      const modal = e.target instanceof Element ? e.target.closest('[aria-modal="true"]') : null;
+      if (e.defaultPrevented || (el && modal && !modal.contains(el))) return;
       if (e.key === "Escape") {
         onEscapeRef.current?.(e);
         return;
@@ -53,7 +57,7 @@ export function useDialogA11y<T extends HTMLElement = HTMLDivElement>(
     document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("keydown", onKey, true);
-      previouslyFocused?.focus?.();
+      previouslyFocused?.focus?.({ preventScroll: true });
     };
   }, [active]);
 

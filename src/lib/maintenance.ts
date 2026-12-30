@@ -16,6 +16,7 @@ export function normalizeNotice(value: unknown): string | null {
 
 /** Состояние для клиента: GET /api/app-status. */
 export interface SiteStatus {
+  android?: import("./android-release").AndroidRelease | null;
   maintenance: boolean;
   /** Текст заглушки (стандартный, если админ не написал свой); null, когда техработ нет. */
   message: string | null;
@@ -33,7 +34,7 @@ export interface SiteStatus {
  *  - витрина и юридические страницы (/landing, /privacy).
  */
 export function isMaintenanceExempt(pathname: string): boolean {
-  if (pathname === "/api/health" || pathname === "/api/app-status") return true;
+  if (pathname === "/api/health" || pathname === "/api/app-status" || pathname === "/api/android/download") return true;
   if (pathname === "/api/auth/custom-login" || pathname === "/api/auth/custom-signout") return true;
   if (pathname.startsWith("/_next/")) return true;
   if (pathname === "/login" || pathname.startsWith("/login/")) return true;

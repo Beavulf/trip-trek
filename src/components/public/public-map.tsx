@@ -64,7 +64,7 @@ export function PublicMap({
   onPhotoClick?: (photoId: string) => void;
 }) {
   const points = useMemo(
-    () => places.filter((p) => p.lat && p.lng && (activeDay == null || p.dayNumber === activeDay)),
+    () => places.filter((p) => activeDay == null || p.dayNumber === activeDay),
     [places, activeDay]
   );
   const photos = useMemo(
@@ -137,7 +137,7 @@ export function PublicMap({
           pathOptions={{
             color: "#ffffff",
             weight: 1.5,
-            fillColor: p.visited ? "#10b981" : "#f97316",
+            fillColor: p.visited ? "#10b981" : accent,
             fillOpacity: p.visited ? 0.95 : 0.65,
           }}
         >

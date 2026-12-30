@@ -27,10 +27,14 @@ const POI_CLASSES = new Set([
 let lastRequestAt = 0;
 
 /** Вежливый троттлинг: не чаще раза в 1.1с (политика Nominatim). */
-async function politeDelay(): Promise<void> {
-  const wait = lastRequestAt + 1100 - Date.now();
+export async function reserveGeocodeSlot(): Promise<boolean> {
+  // Резервируем интервал до ожидания, чтобы одновременные запросы не ушли в одну секунду.
+  const now = Date.now();
+  const wait = Math.max(0, lastRequestAt + 1100 - now);
+  if (wait > 4400) return false;
+  lastRequestAt = now + wait;
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  lastRequestAt = Date.now();
+  return true;
 }
 
 interface NominatimHit {
@@ -48,7 +52,7 @@ export async function geocodePlace(name: string, cityContext: string | null): Pr
   const q = city && city.length > 0 ? `${name.trim()}, ${city}` : name.trim();
   const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=1&accept-language=ru`;
 
-  await politeDelay();
+  if (!await reserveGeocodeSlot()) return { confidence: "fail", lat: null, lng: null, address: null };
   const hits = await fetchJson<NominatimHit[]>(url, { cacheSec: 86_400, timeoutMs: 8000 });
   const hit = Array.isArray(hits) ? hits[0] : undefined;
   const lat = hit?.lat ? parseFloat(hit.lat) : NaN;
@@ -75,7 +79,7 @@ export async function findCity(name: string): Promise<{ ok: boolean; unresolved:
   const q = name.trim();
   if (!q) return { ok: false, unresolved: false };
   const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=1&accept-language=ru`;
-  await politeDelay();
+  if (!await reserveGeocodeSlot()) return { ok: true, unresolved: true };
   const hits = await fetchJson<NominatimHit[]>(url, { cacheSec: 86_400, timeoutMs: 8000 });
   // Сервис недоступен — не блокируем фичу, это не ошибка пользователя
   if (!Array.isArray(hits)) return { ok: true, unresolved: true };

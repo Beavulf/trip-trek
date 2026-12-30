@@ -168,11 +168,13 @@ function Day({ n, title, sub, tone, children }: { n: number; title: string; sub:
 }
 
 export function LandingView({
+  android,
   showcase = DEFAULT_SHOWCASE,
   inviteCode = null,
   inAppBrowser = false,
 }: {
   showcase?: LandingShowcase;
+  android?: ReactNode;
   /** Код из ссылки `?code=`: подставляется в регистрацию */
   inviteCode?: string | null;
   /** Страница открыта во встроенном браузере соцсети (TikTok и т.п.) */
@@ -197,8 +199,8 @@ export function LandingView({
         : "";
   // Во встроенном браузере «поставить на экран» недоступно: честно говорим, как открыть нормально
   const installNote = inAppBrowser
-    ? "Чтобы поставить приложение на экран телефона, откройте страницу в Chrome или Safari (меню ⋯ → «Открыть в браузере»)."
-    : "Открывается в браузере и ставится на экран телефона как обычное приложение.";
+    ? "Для установки откройте эту страницу в браузере телефона через меню ⋯."
+    : "Можно пользоваться прямо в браузере.";
 
   return (
     <div className="lp">
@@ -261,7 +263,7 @@ export function LandingView({
                 на всех
               </h1>
               <p className="lp-lead">
-                Приложение для поездок с друзьями: маршрут по дням, карта, бюджет с долгами, общий альбом и чат. У всей компании сразу и всегда под рукой.
+                Планируйте поездку с друзьями. Отмечайте места на карте, делите расходы и собирайте фотографии в общий альбом.
               </p>
               <div className="lp-cta">
                 <a className="lp-btn lp-btn--main" href={entry.href}>
@@ -275,6 +277,7 @@ export function LandingView({
               <p className="lp-note">
                 {entryNote}{installNote}
               </p>
+              {android}
             </div>
 
             <div className="lp-hero__art">
@@ -414,7 +417,7 @@ export function LandingView({
             }
           >
             <p className="lp-p">
-              Фото уходят в общий альбом в фоне: связь пропала или вы закрыли приложение, а загрузка продолжится. Смотрите по дням, городам и авторам, сохраняйте лучшие кадры в избранное.
+              Пока фото загружаются в общий альбом, можно заняться маршрутом. Если связь пропадёт, загрузка возобновится, когда вернётся интернет. Закрыли приложение? Откройте его снова, чтобы закончить загрузку.
             </p>
             <p className="lp-aside">
               <IconCheck />
@@ -653,10 +656,12 @@ export function LandingView({
             <div className="lp-pass">
               <div className="lp-pass__main">
                 <h2 className="lp-h2 lp-disp" id="final-title">
-                  Соберите первую поездку
+                  {registrationEnabled ? "Соберите первую поездку" : "Вернитесь к своим поездкам"}
                 </h2>
                 <p className="lp-p lp-pass__p">
-                  Создайте аккаунт, позовите друзей по ссылке и разложите маршрут по дням. Ничего устанавливать не нужно.
+                  {registrationEnabled
+                    ? "Создайте аккаунт, позовите друзей по ссылке и разложите маршрут по дням. Ничего устанавливать не нужно."
+                    : "Регистрация пока закрыта. Если у вас уже есть аккаунт, войдите, чтобы открыть маршрут и общий альбом."}
                 </p>
                 <div className="lp-cta">
                   <a className="lp-btn lp-btn--main" href={entry.href}>

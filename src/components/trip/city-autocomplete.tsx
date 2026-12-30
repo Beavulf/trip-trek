@@ -42,35 +42,31 @@ export function CityAutocomplete({
   const [loading, setLoading] = useState(false);
   const [showResults, setShowResults] = useState(false);
   const [selected, setSelected] = useState<CityResult | null>(null);
-  const debounceRef = useRef<NodeJS.Timeout | null>(null);
+  const [notice, setNotice] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Debounced search
+  // Пока человек печатает, медленный ответ по прошлому городу может прийти последним.
   useEffect(() => {
-    if (query.length < 2) {
-      setResults([]);
-      return;
-    }
-    if (selected && query === selected.name) return;
-
-    setLoading(true);
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-
-    debounceRef.current = setTimeout(async () => {
+    if (query.trim().length < 2 || (selected && query === selected.name)) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
       try {
-        const r = await fetch(`/api/city-search?q=${encodeURIComponent(query)}`);
+        const r = await fetch(`/api/city-search?q=${encodeURIComponent(query.trim())}`, { signal: controller.signal });
+        if (!r.ok) throw new Error();
         const data = await r.json();
-        setResults(data.results || []);
-        setShowResults(true);
+        if (controller.signal.aborted) return;
+        const cities = Array.isArray(data.results) ? data.results : [];
+        setResults(cities);
+        setNotice(cities.length ? "" : "Город не найден. Попробуйте другое название.");
       } catch {
-        setResults([]);
+        if (!controller.signal.aborted) setNotice("Не удалось найти город. Проверьте соединение и повторите поиск.");
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     }, 350);
-
     return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
+      clearTimeout(timer);
+      controller.abort();
     };
   }, [query, selected]);
 
@@ -98,6 +94,8 @@ export function CityAutocomplete({
     setQuery("");
     onChange("");
     setResults([]);
+    setLoading(false);
+    setNotice("");
   };
 
   return (
@@ -111,12 +109,16 @@ export function CityAutocomplete({
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
+            setNotice("");
+            setResults([]);
+            setLoading(e.target.value.trim().length >= 2);
+            setShowResults(true);
             onChange(e.target.value);
             setSelected(null);
           }}
           onFocus={() => results.length > 0 && setShowResults(true)}
           placeholder={placeholder}
-          className="w-full rounded-xl border border-input bg-background pl-10 pr-10 py-2.5 text-sm"
+          className="w-full rounded-xl border border-input bg-background pl-10 pr-10 py-2.5 text-base"
         />
         {loading && (
           <Loader2 className="absolute right-3 top-1/2 -translate-y-1/2 size-4 animate-spin text-muted-foreground" />
@@ -133,6 +135,7 @@ export function CityAutocomplete({
         )}
       </div>
 
+      {notice && <p role="status" className="mt-2 text-sm text-muted-foreground">{notice}</p>}
       <AnimatePresence>
         {showResults && results.length > 0 && (
           <motion.div
@@ -144,7 +147,7 @@ export function CityAutocomplete({
           >
             {results.map((city) => (
               <button
-                key={city.id}
+                type="button" key={city.id}
                 onClick={() => handleSelect(city)}
                 className="w-full flex items-center gap-3 p-2.5 hover:bg-accent transition-colors text-left border-b border-border last:border-0"
               >

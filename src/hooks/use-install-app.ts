@@ -6,7 +6,7 @@ import { isInAppBrowser } from "@/app/landing/showcase";
 
 // Установка приложения (PWA): beforeinstallprompt прилетает до монтирования React
 // (сразу после регистрации service worker), поэтому единственное событие ловим
-// на уровне модуля и раздаём подписчикам хука.
+// в корневом layout и раздаём подписчикам хука.
 
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -14,20 +14,19 @@ type BeforeInstallPromptEvent = Event & {
 };
 
 // Промпт Chrome одноразовый: после prompt() повторно его вызвать нельзя до перезагрузки страницы
-let deferred: BeforeInstallPromptEvent | null = null;
+declare global {
+  interface Window { __tripInstallPrompt?: BeforeInstallPromptEvent }
+}
 const subscribers = new Set<() => void>();
 let listening = false;
 
 function listenOnce() {
   if (listening || typeof window === "undefined") return;
   listening = true;
-  window.addEventListener("beforeinstallprompt", (e) => {
-    e.preventDefault(); // своя строка в профиле вместо штатного мини-баннера Chrome
-    deferred = e as BeforeInstallPromptEvent;
+  window.addEventListener("triptrek:install-ready", () => {
     subscribers.forEach((notify) => notify());
   });
   window.addEventListener("appinstalled", () => {
-    deferred = null;
     subscribers.forEach((notify) => notify());
     reachGoal("app_installed");
   });
@@ -37,6 +36,7 @@ function listenOnce() {
 export function isStandaloneDisplay(): boolean {
   if (typeof window === "undefined") return false;
   return (
+    document.documentElement.hasAttribute("data-trip-app") ||
     window.matchMedia("(display-mode: standalone)").matches ||
     // iOS Safari про display-mode не знает — только navigator.standalone
     (window.navigator as Navigator & { standalone?: boolean }).standalone === true
@@ -78,7 +78,7 @@ export function useInstallApp() {
   useEffect(() => {
     listenOnce();
     const notify = () => {
-      setHasPrompt(deferred !== null);
+      setHasPrompt(!!window.__tripInstallPrompt);
       setStandalone(isStandaloneDisplay());
     };
     notify();
@@ -108,7 +108,9 @@ export function useInstallApp() {
 
   /** Родной диалог установки Chrome. "unavailable" — промпта нет (потрачен или не прилетел). */
   const promptInstall = async (): Promise<InstallOutcome> => {
+    const deferred = window.__tripInstallPrompt;
     if (!deferred) return "unavailable";
+    delete window.__tripInstallPrompt;
     try {
       await deferred.prompt();
       const { outcome } = await deferred.userChoice;
@@ -117,8 +119,7 @@ export function useInstallApp() {
     } catch {
       return "unavailable";
     } finally {
-      deferred = null;
-      setHasPrompt(false);
+      subscribers.forEach((notify) => notify());
     }
   };
 

@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { normalizeInviteCode } from "@/lib/split/invite";
 import { useAuth } from "@/hooks/use-auth";
+import { SessionError } from "@/components/auth/session-error";
 import { fetchJoinPreview, useJoinGroup } from "@/hooks/split/use-split";
 import { MemberAvatar } from "@/components/split/ui";
 
@@ -21,7 +22,7 @@ function JoinContent() {
   const params = useSearchParams();
   const code = normalizeInviteCode(params.get("code") ?? "");
   const autoJoin = params.get("join") === "1";
-  const { data: session, status } = useAuth();
+  const { data: session, status, sessionError, retrySession } = useAuth();
   const join = useJoinGroup();
   // undefined — ещё не выбирал; "new" — «я новый участник»; иначе id строки без аккаунта
   const [choice, setChoice] = useState<string | undefined>(undefined);
@@ -115,7 +116,7 @@ function JoinContent() {
                 </div>
               </div>
 
-              {status === "loading" ? (
+              {sessionError ? <SessionError onRetry={retrySession} /> : status === "loading" ? (
                 <div className="py-2 grid place-items-center">
                   <Loader2 className="size-5 animate-spin text-primary" />
                 </div>

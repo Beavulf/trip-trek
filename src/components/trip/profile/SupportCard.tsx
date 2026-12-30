@@ -129,12 +129,9 @@ export function SupportCard({ onReportBug, userEmail }: { onReportBug: () => voi
 
   return (
     <>
-      <motion.button
+      <button
         id="tt-support-card"
         type="button"
-        initial={reduceMotion ? false : { opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.2 }}
         onClick={() => setOpen(true)}
         className="w-full text-left rounded-3xl border border-rose-500/25 bg-gradient-to-br from-orange-500/10 via-rose-500/10 to-violet-500/10 p-4 flex items-center gap-3 active:scale-[0.99] transition-transform hover:border-rose-500/40"
       >
@@ -147,7 +144,7 @@ export function SupportCard({ onReportBug, userEmail }: { onReportBug: () => voi
             Приложение делает один человек. Любая сумма — спасибо и помощь с сервером.
           </span>
         </span>
-      </motion.button>
+      </button>
 
       <MobileBottomSheet
         open={open}

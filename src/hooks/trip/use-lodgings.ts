@@ -1,9 +1,9 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { Lodging } from "@/lib/lodging";
 import { invalidateRouteData } from "@/lib/query-keys";
-import { getTripId, useCurrentTripId } from "./trip-id";
+import { useCurrentTripId } from "./trip-id";
 
 // === Проживание (вкладка «Жильё») ===
 // Даты в запросах — ключи ГГГГ-ММ-ДД (календарные, без пояса), в ответах — ISO полдень UTC.
@@ -28,9 +28,8 @@ async function send<T>(url: string, method: string, body?: unknown): Promise<T> 
   return data as T;
 }
 
-export function useLodgings() {
-  const tripId = useCurrentTripId();
-  return useQuery<Lodging[]>({
+export function lodgingsOptions(tripId: string) {
+  return queryOptions<Lodging[]>({
     queryKey: ["lodgings", tripId],
     queryFn: async () => {
       if (!tripId) return [];
@@ -43,10 +42,16 @@ export function useLodgings() {
   });
 }
 
+export function useLodgings() {
+  const tripId = useCurrentTripId();
+  return useQuery(lodgingsOptions(tripId));
+}
+
 export function useCreateLodging() {
+  const tripId = useCurrentTripId();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: LodgingInput) => send<Lodging>("/api/lodgings", "POST", { ...input, tripId: getTripId() }),
+    mutationFn: (input: LodgingInput) => send<Lodging>("/api/lodgings", "POST", { ...input, tripId }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["lodgings"] }),
   });
 }
@@ -76,10 +81,11 @@ export type LodgingImportStay = LodgingInput & { placeIds: string[]; lodgingId?:
 
 /** Перенос отелей из маршрута в «Жильё» одной операцией */
 export function useImportLodgings() {
+  const tripId = useCurrentTripId();
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (stays: LodgingImportStay[]) =>
-      send<{ ok: true; created: number }>("/api/lodgings/import", "POST", { tripId: getTripId(), stays }),
+      send<{ ok: true; created: number }>("/api/lodgings/import", "POST", { tripId, stays }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["lodgings"] });
       invalidateRouteData(qc);

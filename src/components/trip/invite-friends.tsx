@@ -1,28 +1,23 @@
 "use client";
 
 import { useState } from "react";
-import { createPortal } from "react-dom";
-import { motion, AnimatePresence } from "framer-motion";
+import { MobileBottomSheet } from "./mobile-bottom-sheet";
 import { QRCodeSVG } from "qrcode.react";
-import { X, Copy, Check, Share2, Users, Link as LinkIcon, Loader2, Lock, ScanLine } from "lucide-react";
+import { Copy, Check, Share2, Users, Link as LinkIcon, Loader2, Lock, ScanLine } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTrip, useCurrentTripId } from "@/hooks/use-trip";
 import { useAuth } from "@/hooks/use-auth";
 import { useTripStore } from "@/lib/trip-store";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { useBodyScrollLock } from "@/hooks/use-body-scroll-lock";
 import { MemberManager } from "./member-manager";
 
 export function InviteFriends({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
-  useBodyScrollLock(open);
   const tripId = useCurrentTripId();
   const { data: trip, isLoading, isError, refetch } = useTrip();
   const { data: session } = useAuth();
   const { setTripSwitcherOpen } = useTripStore();
   const [copied, setCopied] = useState<"link" | "code" | null>(null);
-
-  if (!open || typeof document === "undefined") return null;
 
   const inviteCode = trip?.settings.inviteCode || "";
   const accent = trip?.trip?.coverColor || "#f97316";
@@ -78,42 +73,10 @@ export function InviteFriends({ open, onOpenChange }: { open: boolean; onOpenCha
   const isOwner = !!myId && members.some((m) => m.id === myId && m.role === "owner");
   const inviteLocked = trip?.settings.allowMemberInvites === false && !isOwner;
 
-  return createPortal(
-    <AnimatePresence>
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        onClick={() => onOpenChange(false)}
-        className="fixed inset-0 z-[200] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
-      >
-        <motion.div
-          initial={{ y: "100%", opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          exit={{ y: "100%", opacity: 0 }}
-          transition={{ type: "spring", stiffness: 320, damping: 32 }}
-          onClick={(e) => e.stopPropagation()}
-          className="bg-card w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl overflow-y-auto overscroll-contain max-h-[92dvh]"
-        >
-          <div className="sm:hidden flex justify-center pt-2.5 pb-1">
-            <div className="w-10 h-1 rounded-full bg-muted-foreground/30" />
-          </div>
-
-          <div className="sticky top-0 bg-card/95 backdrop-blur px-4 py-3 border-b border-border flex items-center justify-between z-10">
-            <h2 className="font-bold text-base flex items-center gap-2">
-              <Users className="size-4 text-primary" /> Пригласить друзей
-            </h2>
-            <button
-              type="button"
-              onClick={() => onOpenChange(false)}
-              className="size-11 rounded-full hover:bg-accent grid place-items-center"
-              aria-label="Закрыть"
-            >
-              <X className="size-4" />
-            </button>
-          </div>
-
-          <div className="p-5 space-y-4">
+  return (
+    <MobileBottomSheet open={open} onOpenChange={onOpenChange} title="Пригласить друзей"
+      titleIcon={<Users className="size-4 text-primary" />} maxWidthClass="sm:max-w-sm" zIndexClass="z-[200]">
+          <div className="space-y-4">
             {!tripId ? (
               <div className="py-8 text-center space-y-2">
                 <p className="text-sm font-medium">Нет активной поездки</p>
@@ -232,7 +195,7 @@ export function InviteFriends({ open, onOpenChange }: { open: boolean; onOpenCha
                   </span>
                   {[
                     { icon: <ScanLine className="size-4" />, text: "Друг сканирует QR или открывает ссылку" },
-                    { icon: <Users className="size-4" />, text: "Входит или регистрируется за полминуты" },
+                    { icon: <Users className="size-4" />, text: "Входит или создаёт аккаунт" },
                     { icon: <Check className="size-4 text-green-500" />, text: "Сразу попадает в поездку" },
                   ].map((s, i) => (
                     <div key={i} className="flex items-center gap-3">
@@ -287,9 +250,6 @@ export function InviteFriends({ open, onOpenChange }: { open: boolean; onOpenCha
               </>
             )}
           </div>
-        </motion.div>
-      </motion.div>
-    </AnimatePresence>,
-    document.body
+    </MobileBottomSheet>
   );
 }

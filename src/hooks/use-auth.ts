@@ -1,9 +1,9 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
+import { launchFetch } from "@/lib/launch-fetch";
 import type { OnboardingState } from "@/lib/onboarding-state";
-import { clearOfflineData, readOfflineUser, saveOfflineUser } from "@/lib/offline-copy";
+import { fetchSession } from "@/lib/offline-copy";
 
 interface AuthUser {
   id: string;
@@ -30,28 +30,40 @@ interface AuthSession {
 
 // Кастомный хук для сессии (заменяет useSession из next-auth/react)
 // Работает с нашим кастомным JWT в cookie
-export function useAuth(): {
+export function useAuth(onVerified?: (client: QueryClient, userId: string) => Promise<void> | void): {
   data: AuthSession | null;
   status: "loading" | "authenticated" | "unauthenticated";
+  sessionError: boolean;
+  retrySession: () => void;
 } {
-  const qc = useQueryClient();
-  const { data, isLoading, isError } = useQuery<AuthSession>({
+  const { data, isError, isFetching, refetch } = useQuery<AuthSession>({
     queryKey: ["auth-session"],
-    queryFn: async () => {
-      try {
-        const r = await fetch("/api/auth/custom-session", { cache: "no-store" });
-        if (!r.ok) return { user: null };
-        const json = (await r.json()) as AuthSession;
-        // Сессии нет: сервер решил, значит, копию пользователя и данных на устройстве не оставляем
-        if (json.user) saveOfflineUser(json.user);
-        else clearOfflineData();
-        return json;
-      } catch {
-        // Нет сети — это не выход из аккаунта: без копии приложение уводило на /login,
-        // и в дороге нельзя было открыть даже справку с экстренными номерами
-        return { user: readOfflineUser<AuthUser>() };
+    queryFn: async ({ client }) => {
+      let verified = false;
+      const session = await fetchSession<AuthUser>(async () => {
+        const response = await launchFetch("/api/auth/custom-session");
+        verified = response.ok;
+        return response;
+      });
+      if (verified && session.user && onVerified) await onVerified(client, session.user.id);
+      if (verified && session.user && typeof Notification !== "undefined" && Notification.permission === "granted") {
+        // Сессия могла смениться без явного выхода. Старая подписка не должна остаться у нового пользователя.
+        const id = session.user.id;
+        void import("@/lib/device-push").then(m => client.prefetchQuery(m.pushOptions(id))).catch(() => undefined);
       }
+      // Сокету нужен id для подавления собственных уведомлений. Одной записи
+      // на ответ достаточно, даже если на экране десяток подписчиков сессии.
+      try {
+        if (session.user) localStorage.setItem("triptrek-current-user-id", session.user.id);
+        else localStorage.removeItem("triptrek-current-user-id");
+      } catch {
+        // Хранилище может быть отключено.
+      }
+      return session;
     },
+    // Даже при navigator.onLine=false нужен первый вызов, чтобы прочесть локальную копию.
+    networkMode: "always",
+    refetchOnReconnect: "always",
     staleTime: 5 * 60 * 1000, // 5 минут — кэш свежий
     gcTime: 30 * 60 * 1000, // 30 минут в памяти
     retry: 1, // 1 попытка повтора при ошибке
@@ -59,29 +71,12 @@ export function useAuth(): {
     refetchOnMount: true,
   });
 
-  // P1 #9: сохраняем userId в localStorage для anti-double-toast в use-websocket
-  useEffect(() => {
-    if (data?.user?.id) {
-      localStorage.setItem("triptrek-current-user-id", data.user.id);
-    } else {
-      localStorage.removeItem("triptrek-current-user-id");
-    }
-  }, [data?.user?.id]);
-
-  // Если ошибка — не считаем разлогиненным, показываем loading
-  let status: "loading" | "authenticated" | "unauthenticated" = "loading";
-  if (isLoading && !data) {
-    status = "loading";
-  } else if (data?.user) {
-    status = "authenticated";
-  } else if (data && !data.user) {
-    status = "unauthenticated";
-  } else if (isError) {
-    // На ошибке — не редиректим, показываем loading
-    status = "loading";
-  }
-
-  return { data: data || null, status };
+  return {
+    data: data ?? null,
+    status: !data ? "loading" : data.user ? "authenticated" : "unauthenticated",
+    sessionError: !data && isError && !isFetching,
+    retrySession: () => void refetch(),
+  };
 }
 
 // Совместимость с useSession API

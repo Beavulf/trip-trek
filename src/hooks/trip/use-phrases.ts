@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { getTripId, useCurrentTripId } from "./trip-id";
 
 // === Phrasebook ===
@@ -17,13 +17,12 @@ export interface Phrase {
 
 // P0 #1: enabled !!tripId, placeholderData: []
 // P1 #8: throw on !ok
-export function usePhrases(category?: string, favoriteOnly?: boolean) {
-  const tripId = useCurrentTripId();
+export function phrasesOptions(tripId: string, category?: string, favoriteOnly?: boolean) {
   const params = new URLSearchParams();
   if (tripId) params.set("tripId", tripId);
   if (category && category !== "all") params.set("category", category);
   if (favoriteOnly) params.set("favorite", "true");
-  return useQuery<Phrase[]>({
+  return queryOptions<Phrase[]>({
     queryKey: ["phrases", tripId, category, favoriteOnly],
     queryFn: async () => {
       if (!tripId) return [];
@@ -34,6 +33,11 @@ export function usePhrases(category?: string, favoriteOnly?: boolean) {
     },
     enabled: !!tripId,
   });
+}
+
+export function usePhrases(category?: string, favoriteOnly?: boolean) {
+  const tripId = useCurrentTripId();
+  return useQuery(phrasesOptions(tripId, category, favoriteOnly));
 }
 
 // P1 #8: throw on !ok — UI ловит в try/catch

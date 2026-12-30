@@ -64,7 +64,7 @@ export function UploadTray() {
             exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.95 }}
             transition={{ duration: 0.2 }}
             className="fixed z-40 right-4 sm:right-6 inline-flex items-center gap-2 min-h-11 pl-2.5 pr-3.5 rounded-full border border-border bg-card/95 text-foreground shadow-lg text-xs font-medium active:scale-95"
-            style={{ bottom: "calc(6.25rem + env(safe-area-inset-bottom, 0px))" }}
+            style={{ bottom: "calc(1.25rem + env(safe-area-inset-bottom, 0px))" }}
             aria-label={`${label}. Открыть список загрузки`}
           >
             {kind === "uploading" && <ProgressRing value={progress} className="size-6 text-primary" />}
@@ -94,7 +94,7 @@ export function FabUploadRing() {
   if (pending === 0) return null;
   const progress = stats.sessionTotal > 0 ? stats.sessionDone / stats.sessionTotal : 0;
   return (
-    <span className="pointer-events-none absolute -inset-1.5 text-white" aria-hidden="true">
+    <span className="pointer-events-none absolute inset-0.5 text-primary-foreground" aria-hidden="true">
       <ProgressRing value={progress} className="size-full" />
     </span>
   );

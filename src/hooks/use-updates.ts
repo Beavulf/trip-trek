@@ -4,7 +4,7 @@ import { useCallback, useMemo } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { useOnboarding } from "@/hooks/use-onboarding";
 import { isUpdateUnread, updatesFor, type UpdatesScope } from "@/lib/updates";
-import type { UpdateEntry } from "@/lib/updates-content";
+import { UPDATES, type UpdateEntry } from "@/lib/updates-content";
 
 export interface UpdateItem {
   entry: UpdateEntry;
@@ -23,7 +23,7 @@ export function useUpdates(scope: UpdatesScope) {
   const authed = !!session?.user;
 
   const items = useMemo<UpdateItem[]>(
-    () => (authed ? updatesFor(scope).map((entry) => ({ entry, unread: isUpdateUnread(entry, state, joinedAt) })) : []),
+    () => (authed ? updatesFor(scope, UPDATES).map((entry) => ({ entry, unread: isUpdateUnread(entry, state, joinedAt) })) : []),
     [authed, scope, state, joinedAt]
   );
   const unread = items.filter((i) => i.unread).length;

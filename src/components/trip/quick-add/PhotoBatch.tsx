@@ -150,10 +150,11 @@ export function PhotoBatch({ batchId, onDone, onCancel, onAddMore }: PhotoBatchP
       toast.info("Нечего отправлять — все кадры уже в поездке");
       return;
     }
-    toast.success(`Грузим ${queued} фото в фоне`, {
+    toast.info(`В очереди · ${queued} фото`, {
+      id: "upload-result",
       description: skipped
         ? `Пропущено: ${skipped} (уже в поездке или не прочитались). Можно пользоваться приложением`
-        : "Можно пользоваться приложением — загрузка не прервётся",
+        : "Можно перейти в другой раздел. Пока готовим фото, оставьте приложение открытым.",
     });
     onDone();
   };

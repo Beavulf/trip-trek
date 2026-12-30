@@ -1,3 +1,4 @@
+import type { Prisma, User } from "@prisma/client";
 import { db } from "@/lib/db";
 import { isPremiumUser } from "@/lib/premium";
 import { normalizeDonationUrl, normalizeWmzPurse, type SupportOptions } from "@/lib/support";
@@ -32,8 +33,8 @@ const DEFAULTS: AppConfig = {
 };
 
 /** Текущий конфиг приложения (с дефолтами, если строка настроек ещё не создана). */
-export async function getAppConfig(): Promise<AppConfig> {
-  const row = await db.appSettings.findUnique({
+export async function getAppConfig(client: Pick<Prisma.TransactionClient, "appSettings"> = db): Promise<AppConfig> {
+  const row = await client.appSettings.findUnique({
     where: { id: "app" },
     select: {
       registrationEnabled: true,
@@ -56,30 +57,45 @@ export async function getAppConfig(): Promise<AppConfig> {
 }
 
 /** Лимиты free-плана (для /api/limits и /api/trips/join). */
-export async function getPlanLimits(): Promise<PlanLimits> {
-  const cfg = await getAppConfig();
+export async function getPlanLimits(client: Pick<Prisma.TransactionClient, "appSettings"> = db): Promise<PlanLimits> {
+  const cfg = await getAppConfig(client);
   return { maxTrips: cfg.freeTripLimit, maxMembers: cfg.freeMemberLimit };
 }
 
-/**
- * Единый гейт создания поездки по лимиту free-плана.
- * Аудит 2026-09-12: проверка была только в /api/limits и from-template, а
- * POST /api/trips и /api/trip/import создавали поездки без лимита —
- * теперь все пути создания зовут этот хелпер.
- */
-export async function tripCreateGate(
-  userId: string
-): Promise<{ ok: true } | { ok: false; current: number; maxTrips: number }> {
-  const ownerUser = await db.user.findUnique({
-    where: { id: userId },
-    select: { plan: true, planExpiry: true },
-  });
-  if (!ownerUser || !isPremiumUser(ownerUser)) {
-    const count = await db.tripMember.count({ where: { userId, role: "owner" } });
-    const { maxTrips } = await getPlanLimits();
-    if (count >= maxTrips) return { ok: false, current: count, maxTrips };
-  }
-  return { ok: true };
+type TripOwner = Pick<User, "name" | "emoji" | "color" | "plan" | "planExpiry">;
+type TripCreation<T> =
+  | { ok: true; trip: T }
+  | { ok: false; status: 404; body: { error: string } }
+  | { ok: false; status: 403; body: { error: string; upgrade: true; current: number; max: number } };
+
+/** Все способы создания, включая импорт, занимают место в лимите в одной транзакции. */
+export async function tripCreateGate<T>(
+  userId: string,
+  create: (tx: Prisma.TransactionClient, owner: TripOwner) => Promise<T>,
+  options?: { timeout?: number; maxWait?: number }
+): Promise<TripCreation<T>> {
+  return db.$transaction(async (tx): Promise<TripCreation<T>> => {
+    // У первой поездки ещё нет TripMember для блокировки. Сериализуем записи одного владельца,
+    // не мешая проверкам внешних ключей из других операций со ссылкой на User.
+    const [owner] = await tx.$queryRaw<TripOwner[]>`
+      SELECT "name", "emoji", "color", "plan", "planExpiry" FROM "User"
+      WHERE "id" = ${userId} FOR NO KEY UPDATE
+    `;
+    if (!owner) return { ok: false, status: 404, body: { error: "User not found" } };
+    if (!isPremiumUser(owner)) {
+      // При READ COMMITTED отдельный запрос после ожидания видит запись предыдущей транзакции.
+      const current = await tx.tripMember.count({ where: { userId, role: "owner" } });
+      const { maxTrips } = await getPlanLimits(tx);
+      if (current >= maxTrips) {
+        return {
+          ok: false,
+          status: 403,
+          body: { error: "Лимит поездок исчерпан", upgrade: true, current, max: maxTrips },
+        };
+      }
+    }
+    return { ok: true, trip: await create(tx, owner) };
+  }, { ...options, isolationLevel: "ReadCommitted" });
 }
 
 /** Публичная витрина (лендинг, /login): что гостю можно знать о режиме приложения. */

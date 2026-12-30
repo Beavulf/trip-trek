@@ -1,9 +1,10 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { Photo } from "@/lib/types";
 import { queryKeys, invalidateRouteData } from "@/lib/query-keys";
-import { getTripId, useCurrentTripId } from "./trip-id";
+import { useCurrentTripId } from "./trip-id";
+import { isPhotoLike } from "@/lib/upload-queue/photo-merge";
 
 /** Фото с геометками для карты (жило инлайном в trip-map.tsx до фазы 3 углубления). */
 export function usePhotosGeo() {
@@ -24,48 +25,28 @@ export function usePhotosGeo() {
   });
 }
 
-export function usePhotos(dayId?: string, placeId?: string) {
-  const tripId = useCurrentTripId();
+export function photosOptions(tripId: string, dayId?: string, placeId?: string) {
   const params = new URLSearchParams();
   if (tripId) params.set("tripId", tripId);
   if (dayId) params.set("dayId", dayId);
   if (placeId) params.set("placeId", placeId);
-  return useQuery<Photo[]>({
+  return queryOptions<Photo[]>({
     queryKey: ["photos", tripId, dayId, placeId],
     queryFn: async () => {
       if (!tripId) return [];
       const r = await fetch(`/api/photos?${params}`);
-      if (!r.ok) throw new Error("fetch photos");
+      if (!r.ok) throw Object.assign(new Error("Не удалось загрузить фото"), { status: r.status });
       const data = await r.json();
-      return Array.isArray(data) ? data : [];
+      if (!Array.isArray(data) || !data.every(isPhotoLike)) throw new Error("Не удалось прочитать список фото");
+      return data;
     },
     enabled: !!tripId,
   });
 }
 
-export function useUploadPhoto(opts?: { invalidate?: boolean }) {
-  const qc = useQueryClient();
-  const invalidate = opts?.invalidate ?? true;
-  return useMutation({
-    mutationFn: async (formData: FormData) => {
-      formData.append("tripId", getTripId());
-      const r = await fetch("/api/photos", { method: "POST", body: formData });
-      if (!r.ok) {
-        const err = await r.json().catch(() => ({}));
-        throw new Error(err.error || "upload failed");
-      }
-      return r.json();
-    },
-    onSuccess: () => {
-      // Батч передаёт invalidate:false: 46 фото × полный рефетч галереи
-      // давали шторм рефотчей и лаги интерфейса — батч инвалидирует один раз
-      // после очереди (ретро 2026-10-21: «интерфейс подлагивает»)
-      if (!invalidate) return;
-      qc.invalidateQueries({ queryKey: ["photos"] });
-      qc.invalidateQueries({ queryKey: ["photos-geo"] });
-      invalidateRouteData(qc);
-    },
-  });
+export function usePhotos(dayId?: string, placeId?: string) {
+  const tripId = useCurrentTripId();
+  return useQuery(photosOptions(tripId, dayId, placeId));
 }
 
 export function useUpdatePhoto() {

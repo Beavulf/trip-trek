@@ -2,7 +2,6 @@
 
 import { useWeather, useWeatherByCoords, useCitiesWeather, useRouteDays, useTrip } from "@/hooks/use-trip";
 import { resolveCityCoords, hasCityCoords } from "@/lib/city-coords";
-import { motion } from "framer-motion";
 import {
   Sun,
   Wind,
@@ -245,7 +244,7 @@ export function WeatherPanel() {
   const [selectedKey, setSelectedKey] = useState<string>("");
   // null = авто: «По маршруту», если прогноз пересекается с днями поездки
   const [view, setView] = useState<"route" | "city" | null>(null);
-  const { setActiveTab } = useTripStore();
+  const setActiveTab = useTripStore((s) => s.setActiveTab);
   const [now, setNow] = useState(() => new Date());
 
   // Местное время города тикает раз в 30 сек
@@ -415,9 +414,7 @@ export function WeatherPanel() {
   return (
     <div className="animate-fade-up space-y-4 pb-20">
       {/* ─── Герой: живое небо ─── */}
-      <motion.section
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
+      <section
         className="relative overflow-hidden rounded-3xl p-5 text-white shadow-xl"
         style={{ background: `linear-gradient(160deg, ${sky.from} 0%, ${sky.via} 55%, ${sky.to} 100%)` }}
         aria-label={`Погода: ${currentCity?.name ?? ""}`}
@@ -508,7 +505,7 @@ export function WeatherPanel() {
             </>
           ) : null}
         </div>
-      </motion.section>
+      </section>
 
       {/* ─── Рельс городов маршрута ─── */}
       <div className="chip-rail chip-snap no-scrollbar pb-1 px-1">
@@ -663,11 +660,7 @@ export function WeatherPanel() {
               const left = ((day.min - weekRange.min) / weekRange.span) * 100;
               const width = Math.max(8, ((day.max - day.min) / weekRange.span) * 100);
               return (
-                <motion.div
-                  key={day.date}
-                  initial={{ opacity: 0, x: -8 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ delay: i * 0.04 }}
+                <div key={day.date}
                   className="flex items-center gap-3 py-2.5"
                 >
                   <div className="w-16 shrink-0">
@@ -696,7 +689,7 @@ export function WeatherPanel() {
                     <span className="text-sm font-semibold text-orange-500">{day.max}°</span>
                     <span className="text-xs text-muted-foreground">{day.min}°</span>
                   </div>
-                </motion.div>
+                </div>
               );
             })}
           </div>

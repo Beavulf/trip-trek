@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useMemo } from "react";
-import { Loader2, WifiOff } from "lucide-react";
+import { AlertCircle, Loader2, WifiOff } from "lucide-react";
 
 import { useUploadPause, useUploadQueue } from "@/hooks/use-upload-queue";
 import { useTripStore } from "@/lib/trip-store";
@@ -26,7 +26,11 @@ const RailTile = memo(function RailTile({ job }: { job: JobView }) {
           <Loader2 className="size-4 animate-spin text-white" />
         </span>
       )}
-      {job.status === "failed" && <span className="absolute inset-0 bg-red-950/50" />}
+      {job.status === "failed" && (
+        <span className="absolute inset-0 grid place-items-center bg-red-950/60 text-white">
+          <AlertCircle className="size-5" />
+        </span>
+      )}
     </div>
   );
 });
@@ -35,19 +39,19 @@ const RailTile = memo(function RailTile({ job }: { job: JobView }) {
  * Оптимистичная полоса в галерее: кадры видны сразу после «Загрузить», со своим состоянием,
  * а готовые превращаются в обычные плитки ниже (их строки приходят прямо из ответа сервера).
  */
-export function GalleryUploads({ tripId }: { tripId: string }) {
+export function GalleryUploads({ tripId, placeId, onDetails }: { tripId: string; placeId?: string; onDetails?: () => void }) {
   const snap = useUploadQueue();
   const pause = useUploadPause();
   const jobs = useMemo(
-    () => snap.jobs.filter((j) => j.committed && j.tripId === tripId),
-    [snap.jobs, tripId]
+    () => snap.jobs.filter((j) => j.committed && j.tripId === tripId && (!placeId || j.placeId === placeId)),
+    [snap.jobs, tripId, placeId]
   );
   if (jobs.length === 0) return null;
 
-  const { stats } = snap;
   const pending = jobs.filter((j) => j.status !== "failed").length;
   const failed = jobs.length - pending;
-  const progress = stats.sessionTotal > 0 ? stats.sessionDone / stats.sessionTotal : 0;
+  const firstFailure = jobs.find((j) => j.status === "failed")?.error;
+  const saving = jobs.some((j) => j.status !== "failed" && !j.saved);
 
   return (
     <section className="rounded-2xl border border-border bg-card p-3 space-y-2" aria-live="polite">
@@ -55,27 +59,33 @@ export function GalleryUploads({ tripId }: { tripId: string }) {
         <div className="min-w-0 text-sm font-medium flex items-center gap-2">
           {pause === "offline" ? (
             <WifiOff className="size-4 shrink-0 text-amber-500" />
-          ) : pending > 0 ? (
+          ) : pending > 0 && !pause ? (
             <Loader2 className="size-4 shrink-0 animate-spin text-primary" />
           ) : null}
           <span className="truncate">
-            {pending > 0 ? `Загружается: ${stats.sessionDone} из ${stats.sessionTotal}` : `Не загрузилось: ${failed}`}
+            {pending > 0 ? `В очереди · ${pending}` : `Не загружено · ${failed}`}
           </span>
         </div>
         <button
           type="button"
-          onClick={() => useTripStore.getState().setUploadManagerOpen(true)}
+          onClick={() => {
+            onDetails?.();
+            useTripStore.getState().setUploadManagerOpen(true);
+          }}
           className="shrink-0 min-h-11 px-2 text-xs font-medium text-primary active:scale-95 transition-transform"
         >
           Подробнее
         </button>
       </div>
-      {pending > 0 && (
-        <div className="h-1 rounded-full bg-muted overflow-hidden">
-          <div className="h-full bg-primary transition-all duration-300" style={{ width: `${progress * 100}%` }} />
-        </div>
-      )}
       {pause && pending > 0 && <p className="text-xs text-amber-600 dark:text-amber-400">{PAUSE_TEXT[pause]}</p>}
+      {pending > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {!snap.persistent ? "Не закрывайте приложение до конца загрузки. Локальная копия недоступна."
+            : saving ? "Готовим фото. Пока не закрывайте приложение."
+            : "Фото сохранены на устройстве. После перезапуска загрузка продолжится."}
+        </p>
+      )}
+      {firstFailure && <p className="text-xs text-red-700 dark:text-red-300">{firstFailure}</p>}
       <div className="chip-rail no-scrollbar gap-1.5">
         {jobs.slice(0, RAIL_TILES).map((j) => (
           <RailTile key={j.id} job={j} />

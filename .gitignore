@@ -116,3 +116,13 @@ team/inbox/feedback/raw/
 # Локальные тулзы и промо-медиа (ffmpeg и тяжёлые видео-артефакты) — только на машине
 .tools/
 video/
+
+# Локальная сборка для телефона и генерируемые файлы Xcode
+/download/TripTrek-Preview*.apk
+/mobile/ios/TripTrek/index.html
+/mobile/ios/**/xcuserdata/
+/mobile/ios/**/project.xcworkspace/
+/mobile/ios/build/
+*.p12
+*.jks
+*.keystore

@@ -32,6 +32,17 @@ interface Entry {
 
 const KEY = "__ttOverlay";
 
+// Сначала снимаем временную запись панели. Иначе history.back() при закрытии
+// может отменить router.push() или вернуть прежний параметр ?day.
+export function closeThenNavigate(open: boolean, close: () => void, navigate: () => void) {
+  const wait = open && window.history.state?.[KEY] === true;
+  // Браузер восстанавливает прокрутку старой записи ПОСЛЕ popstate.
+  // Открываем экран перед следующей отрисовкой, когда восстановление завершилось.
+  if (wait) window.addEventListener("popstate", () => requestAnimationFrame(() => navigate()), { once: true });
+  close();
+  if (!wait) navigate();
+}
+
 export function createBackStack(
   history: BackStackHistory,
   events: BackStackEvents

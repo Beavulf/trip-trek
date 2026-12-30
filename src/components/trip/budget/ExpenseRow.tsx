@@ -107,7 +107,7 @@ export function ExpenseRow({ expense, participants }: ExpenseRowProps) {
         </span>
 
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium">{expense.description}</span>
+          <span className={cn("text-sm font-medium [overflow-wrap:anywhere]", open ? "block" : "line-clamp-2")}>{expense.description}</span>
           <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
             {paidBy && (
               <>

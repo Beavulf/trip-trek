@@ -1,12 +1,20 @@
 "use client";
 
+import { useTabState } from "./tab-memory";
+
+import { useIsOnline } from "@/hooks/use-is-online";
+
+import { useAuth } from "@/hooks/use-auth";
+import { SectionCover, coverAction, coverSecondary } from "./section-cover";
+
 // «Фразы» — карманный разговорник поездки.
 // Тап по фразе → крупный экран «покажи местному», 🔊 — голос телефона,
 // ⋯ — копировать/перевести/править. Плюс флешкарт-тренажёр и свои фразы.
 
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { usePhrases, useTogglePhraseFavorite, useGeneratePhrases, useAiGenerate, useDeletePhraseGroup, useTrip, useCurrentTripId, type Phrase } from "@/hooks/use-trip";
-import { motion, AnimatePresence } from "framer-motion";
+import { GroupedList } from "./grouped-list";
+import { phraseList } from "./phrases/phrase-list";
 import {
   Languages,
   Search,
@@ -22,39 +30,43 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn, plural } from "@/lib/utils";
-import { detectLanguage, guessPackLanguage } from "@/lib/language-detect";
+import { detectLanguage, guessPackLanguage, phraseLanguages } from "@/lib/language-detect";
 import { useTripStore } from "@/lib/trip-store";
 import { MobileBottomSheet } from "./mobile-bottom-sheet";
 import { ShowCard } from "./phrases/ShowCard";
 import { TrainerSheet } from "./phrases/TrainerSheet";
 import { PhraseActionsSheet } from "./phrases/PhraseActionsSheet";
 import { AddPhraseSheet } from "./phrases/AddPhraseSheet";
-import { BROWSE_CATEGORIES, CATEGORIES, LANGUAGES, categoryMeta, codeFromLangName, langBadge, pronunciationLabel } from "./phrases/constants";
-import { speakPhrase, stripDiacritics } from "./phrases/shared";
+import { CATEGORIES, LANGUAGES, categoryMeta, codeFromLangName, langBadge, pronunciationLabel } from "./phrases/constants";
+import { speakPhrase } from "./phrases/shared";
 
 export function Phrasebook() {
-  const { data: trip, error: tripError, refetch: refetchTrip } = useTrip();
+  const online = useIsOnline();
+  const { data: trip, isPaused: tripPaused, error: tripError, refetch: refetchTrip } = useTrip();
   const tripId = useCurrentTripId();
-  const { setTripSwitcherOpen } = useTripStore();
-  const { data: phrases, isLoading, error: phrasesError, refetch: refetchPhrases } = usePhrases();
+  const { data: session } = useAuth();
+  const role = trip?.participants.find((p) => p.id === session?.user?.id)?.role;
+  const canEdit = online && (role === "member" || role === "owner");
+  const setTripSwitcherOpen = useTripStore((s) => s.setTripSwitcherOpen);
+  const { data: phrases, isLoading, isPaused, error: phrasesError, refetch: refetchPhrases } = usePhrases();
   const generate = useGeneratePhrases();
   const ai = useAiGenerate();
-  const toggle = useTogglePhraseFavorite();
+  const { mutate: toggle, isPending: toggling } = useTogglePhraseFavorite();
 
-  const [category, setCategory] = useState("all");
-  const [query, setQuery] = useState("");
-  const [favOnly, setFavOnly] = useState(false);
-  const [showIndex, setShowIndex] = useState<number | null>(null);
+  const [category, setCategory] = useTabState("category", "all");
+  const [query, setQuery] = useTabState("query", "");
+  const [favOnly, setFavOnly] = useTabState("favOnly", false);
+  const [showId, setShowId] = useState<string | null>(null);
   const [trainerOpen, setTrainerOpen] = useState(false);
   const [actionsId, setActionsId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [generateOpen, setGenerateOpen] = useState(false);
   const [selectedLang, setSelectedLang] = useState("en");
   // Какой язык показывать: "all" — все языки вперемешку
-  const [langFilter, setLangFilter] = useState("all");
+  const [langFilter, setLangFilter] = useTabState("langFilter", "all");
 
   const totalCount = phrases?.length ?? 0;
-  const favCount = phrases?.filter((p) => p.favorite).length ?? 0;
+  const favCount = useMemo(() => phrases?.filter((p) => p.favorite).length ?? 0, [phrases]);
 
   // Язык пакета — по первой фразе (для обложки и подписей)
   const coverPhrase = useMemo(
@@ -68,8 +80,8 @@ export function Phrasebook() {
   const guessLang = useMemo(() => guessPackLanguage(trip?.trip?.destination || ""), [trip]);
 
   // Язык пакета для ИИ-действий: по фразам, фолбэк — направление поездки
-  const packLanguage = lang?.langPrefix ?? guessLang;
-  const packLangName = langName ?? LANGUAGES.find((l) => l.code === guessLang)?.label;
+  const packLanguage = langFilter !== "all" && langFilter ? langFilter : lang?.langPrefix ?? guessLang;
+  const packLangName = phraseLanguages.find((l) => l.code === packLanguage)?.label;
   const multiLang = useMemo(
     () => new Set((phrases ?? []).map((p) => p.language).filter(Boolean)).size >= 2,
     [phrases]
@@ -87,43 +99,13 @@ export function Phrasebook() {
   };
 
   const searching = query.trim() !== "";
-  const filtered = useMemo(() => {
-    if (!phrases) return [];
-    let list = phrases;
-    if (langFilter !== "all") list = list.filter((p) => (p.language || "") === langFilter);
-    if (favOnly) list = list.filter((p) => p.favorite);
-    const q = query.trim();
-    if (q) {
-      // поиск идёт по всем разделам, без привязки к чипу
-      const nq = stripDiacritics(q);
-      list = list.filter(
-        (p) =>
-          p.ru.toLowerCase().includes(nq) ||
-          p.cn.toLowerCase().includes(nq) ||
-          stripDiacritics(p.pinyin).includes(nq)
-      );
-    } else if (category !== "all") {
-      list = list.filter((p) => p.category === category);
-    }
-    return list;
-  }, [phrases, langFilter, favOnly, query, category]);
-
-  // В режиме «Все» без поиска — лента, сгруппированная по разделам
-  const groups = useMemo(() => {
-    if (searching || category !== "all") return null;
-    return BROWSE_CATEGORIES.map((meta) => ({
-      meta,
-      items: filtered.filter((p) => p.category === meta.key),
-    })).filter((g) => g.items.length > 0);
-  }, [filtered, searching, category]);
-
-  const countFor = (key: string) => {
-    if (!phrases) return 0;
-    // счётчики разделов — в рамках выбранного языка, как и список ниже
-    let base = langFilter === "all" ? phrases : phrases.filter((p) => (p.language || "") === langFilter);
-    if (favOnly) base = base.filter((p) => p.favorite);
-    return key === "all" ? base.length : base.filter((p) => p.category === key).length;
-  };
+  const { filtered, groups, grouped, counts } = useMemo(
+    () => phraseList(phrases ?? [], { langFilter, favOnly, query, category }),
+    [phrases, langFilter, favOnly, query, category]
+  );
+  // При удалении или вставке фразы другим участником сохраняем именно открытую карточку.
+  const showIndex = showId === null ? -1 : filtered.findIndex((p) => p.id === showId);
+  if (showId && !isLoading && showIndex < 0) setShowId(null);
 
   // Языки в разговорнике с количеством фраз: это и фильтр «какой язык показать»,
   // и список «Уже загружены» в шторке «Загрузить набор»
@@ -140,11 +122,12 @@ export function Phrasebook() {
   const packs = langOptions;
   const showLangRail = langOptions.length >= 2;
   const langLabel = (code: string) =>
-    code === "" ? "Без языка" : LANGUAGES.find((l) => l.code === code)?.label ?? code;
+    code === "" ? "Без языка" : phraseLanguages.find((l) => l.code === code)?.label ?? code;
   const activeLangName = langFilter === "all" ? null : langLabel(langFilter);
 
   const hasFilters = searching || favOnly || category !== "all" || langFilter !== "all";
-  const actionsPhrase = phrases?.find((p) => p.id === actionsId) ?? null;
+  const actionsPhrase = actionsId ? phrases?.find((p) => p.id === actionsId) ?? null : null;
+  if (actionsId && !isLoading && !actionsPhrase) setActionsId(null);
 
   const handleGenerate = async () => {
     if (!tripId) return;
@@ -184,6 +167,9 @@ export function Phrasebook() {
     );
   }
 
+  if ((!trip && tripPaused) || (!phrases && isPaused)) {
+    return <p role="status" className="mx-auto max-w-sm py-12 text-center text-sm text-muted-foreground">Для загрузки разговорника нужен интернет. Данные появятся, когда связь восстановится.</p>;
+  }
   if (tripError) {
     return (
       <div className="space-y-2 py-16 text-center text-muted-foreground">
@@ -216,116 +202,33 @@ export function Phrasebook() {
     );
   }
 
-  if (isLoading && !phrases) {
+  if (!trip || (isLoading && !phrases)) {
     return <PhraseSkeleton />;
   }
 
   return (
-    <div className="space-y-4 animate-fade-up pb-20">
-      {/* Обложка разговорника */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-indigo-600 via-blue-600 to-sky-500 p-5 text-white shadow-xl">
-        {coverPhrase && (
-          <div className="absolute -bottom-8 -right-2 -rotate-6 select-none text-[110px] font-bold leading-none opacity-20">
-            {coverPhrase.cn}
-          </div>
-        )}
-        <div className="relative">
-          <div className="mb-1 flex items-center gap-2 text-sm text-white/80">
-            <Languages className="size-4" />
-            {multiLang
-              ? `Разговорник · ${langOptions.length} ${plural(langOptions.length, "язык", "языка", "языков")}`
-              : `Разговорник${langName ? ` · ${langName}` : ""}`}
-          </div>
-          {totalCount > 0 ? (
-            <>
-              <h1 className="text-2xl font-bold">
-                {activeLangName
-                  ? `${activeLangName.charAt(0).toUpperCase()}${activeLangName.slice(1)} в дорогу`
-                  : `${langName ?? "Фразы"} в дорогу`}
-              </h1>
-              <p className="mt-1 text-sm text-white/80">
-                Тапни по фразе — покажем крупно · 🔊 озвучит вслух
-              </p>
-              <div className="mt-3 flex gap-4">
-                <div>
-                  <div className="text-2xl font-bold tabular-nums">{totalCount}</div>
-                  <div className="text-xs text-white/70">{plural(totalCount, "фраза", "фразы", "фраз")}</div>
-                </div>
-                <div>
-                  <div className="text-2xl font-bold tabular-nums">{favCount}</div>
-                  <div className="text-xs text-white/70">избранных</div>
-                </div>
-              </div>
-              <div className="mt-4 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (filtered.length === 0) {
-                      toast.info("Сначала сбрось фильтры — тренируем то, что на экране");
-                      return;
-                    }
-                    setTrainerOpen(true);
-                  }}
-                  className="min-h-11 inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-4 py-2.5 text-sm font-medium backdrop-blur active:scale-95"
-                >
-                  <GraduationCap className="size-4" /> Тренажёр
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAddOpen(true)}
-                  className="min-h-11 inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-4 py-2.5 text-sm font-medium backdrop-blur active:scale-95"
-                >
-                  <Plus className="size-4" /> Своя фраза
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedLang(guessLang);
-                    setGenerateOpen(true);
-                  }}
-                  className="min-h-11 inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-4 py-2.5 text-sm font-medium backdrop-blur active:scale-95"
-                  title="Добавить набор для другого языка"
-                >
-                  <Download className="size-4" /> Ещё язык
-                </button>
-              </div>
-              {/* Подсказка «зачем и как»: фича загрузки языка неочевидна, пока не откроешь шторку */}
-              <p className="mt-3 flex items-start gap-1.5 text-[11px] leading-snug text-white/75">
-                <span aria-hidden>💡</span>
-                <span>
-                  «Ещё язык» скачивает набор фраз для другой страны: один раз онлайн — дальше офлайн, чтобы показать или послушать фразу на месте.
-                </span>
-              </p>
-            </>
-          ) : (
-            <>
-              <h1 className="text-2xl font-bold">Пустой разговорник</h1>
-              <p className="mt-1 text-sm text-white/80">
-                Загрузи готовый набор для языка поездки — основы, еда, транспорт, экстренные
-              </p>
-              <div className="mt-4 flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedLang(guessLang);
-                    setGenerateOpen(true);
-                  }}
-                  className="min-h-11 inline-flex items-center gap-1.5 rounded-xl bg-white text-indigo-700 px-4 py-2.5 text-sm font-bold active:scale-95"
-                >
-                  <Download className="size-4" /> Загрузить набор
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAddOpen(true)}
-                  className="min-h-11 inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-4 py-2.5 text-sm font-medium backdrop-blur active:scale-95"
-                >
-                  <Plus className="size-4" /> Своя фраза
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      </div>
+    <div className="mx-auto max-w-3xl space-y-4 pb-20 [overflow-wrap:anywhere]">
+      <SectionCover scene="phrases"
+        label={multiLang ? `Разговорник · ${langOptions.length} ${plural(langOptions.length, "язык", "языка", "языков")}` : "Разговорник"}
+        title={totalCount ? `${activeLangName || (!multiLang && langName) || "Фразы"} в дорогу` : "Фразы в дорогу"}
+        caption={totalCount ? `${totalCount} ${plural(totalCount, "фраза", "фразы", "фраз")} · в избранном ${favCount}` :
+          canEdit ? "Выберите язык для всей группы или добавьте свой перевод." : "Здесь появятся фразы, которые добавят участники."}>
+        {canEdit && <>
+          <button type="button" className={coverAction} aria-label={totalCount ? "Ещё язык" : "Загрузить набор"}
+            onClick={() => { setSelectedLang(guessLang); setGenerateOpen(true); }}>
+            <Download className="size-4" /> {totalCount ? "Ещё язык" : <span><span className="sm:hidden">Набор</span><span className="hidden sm:inline">Загрузить набор</span></span>}
+          </button>
+          <button type="button" className={coverSecondary} onClick={() => setAddOpen(true)}>
+            <Plus className="size-4" /> Своя фраза
+          </button>
+        </>}
+        {totalCount > 0 && <button type="button" className={coverSecondary} onClick={() => {
+          if (!filtered.length) return toast.info("Сбросьте фильтры, чтобы начать тренировку.");
+          setTrainerOpen(true);
+        }}>
+          <GraduationCap className="size-4" /> Тренажёр
+        </button>}
+      </SectionCover>
 
       {totalCount > 0 && (
         <>
@@ -348,14 +251,14 @@ export function Phrasebook() {
               className={cn(
                 "relative grid size-11 shrink-0 place-items-center rounded-xl border transition-colors",
                 favOnly
-                  ? "border-amber-500 bg-amber-500 text-white"
+                  ? "border-amber-500 bg-amber-400 text-amber-950"
                   : "border-border bg-card text-muted-foreground hover:bg-accent"
               )}
               title="Только избранные"
             >
               <Star className={cn("size-5", favOnly && "fill-current")} />
               {favCount > 0 && (
-                <span className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full bg-amber-500 text-[10px] font-bold text-white">
+                <span className="absolute -right-1 -top-1 grid min-h-5 min-w-5 place-items-center rounded-full bg-amber-400 px-1 text-[11px] font-bold text-amber-950">
                   {favCount}
                 </span>
               )}
@@ -372,12 +275,12 @@ export function Phrasebook() {
                   aria-label="Показать все языки"
                   aria-pressed={langFilter === "all"}
                   className={cn(
-                    "flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-all",
-                    langFilter === "all" ? "bg-primary text-white shadow-md" : "border border-border bg-card hover:bg-accent"
+                    "flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-3 py-1.5 text-xs font-medium transition-colors",
+                    langFilter === "all" ? "bg-primary text-primary-foreground" : "border border-border bg-card hover:bg-accent"
                   )}
                 >
                   Все языки
-                  <span className={cn("tabular-nums", langFilter === "all" ? "text-white/75" : "text-muted-foreground/80")}>
+                  <span className={cn("tabular-nums", langFilter === "all" ? "text-primary-foreground" : "text-muted-foreground")}>
                     {phrases?.length ?? 0}
                   </span>
                 </button>
@@ -391,18 +294,18 @@ export function Phrasebook() {
                       aria-label={`Показать только: ${langLabel(code)}`}
                       aria-pressed={active}
                       className={cn(
-                        "flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-all",
-                        active ? "bg-primary text-white shadow-md" : "border border-border bg-card hover:bg-accent"
+                        "flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-3 py-1.5 text-xs font-medium transition-colors",
+                        active ? "bg-primary text-primary-foreground" : "border border-border bg-card hover:bg-accent"
                       )}
                     >
                       <span aria-hidden>{langBadge(code) ?? "💬"}</span> {langLabel(code)}
-                      <span className={cn("tabular-nums", active ? "text-white/75" : "text-muted-foreground/80")}>{count}</span>
+                      <span className={cn("tabular-nums", active ? "text-primary-foreground" : "text-muted-foreground")}>{count}</span>
                     </button>
                   );
                 })}
               </div>
               <p className="-mt-2 px-1 text-[11px] text-muted-foreground">
-                Выбери язык — в списке останется только он. Подгрузить ещё: «Ещё язык» ↑
+                Выберите язык, чтобы оставить только его фразы.
               </p>
             </>
           )}
@@ -412,7 +315,7 @@ export function Phrasebook() {
             <div className="chip-rail no-scrollbar">
               {CATEGORIES.map((c) => {
                 const active = category === c.key;
-                const count = countFor(c.key);
+                const count = counts.get(c.key) ?? 0;
                 return (
                   <button
                     key={c.key}
@@ -421,13 +324,12 @@ export function Phrasebook() {
                     aria-label={`Раздел: ${c.label}`}
                     aria-pressed={active}
                     className={cn(
-                      "flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-all",
-                      active ? "text-white shadow-md" : "border border-border bg-card hover:bg-accent"
+                      "flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-3 py-1.5 text-xs font-medium transition-colors",
+                      active ? "bg-primary text-primary-foreground" : "border-border bg-card hover:bg-accent"
                     )}
-                    style={active ? { background: c.color } : undefined}
                   >
                     <span>{c.emoji}</span> {c.label}
-                    <span className={cn("tabular-nums", active ? "text-white/75" : "text-muted-foreground/80")}>{count}</span>
+                    <span className={cn("tabular-nums", active ? "text-primary-foreground" : "text-muted-foreground")}>{count}</span>
                   </button>
                 );
               })}
@@ -438,21 +340,9 @@ export function Phrasebook() {
 
       {/* Список */}
       {totalCount === 0 ? (
-        <div className="rounded-2xl border-2 border-dashed border-border py-12 text-center">
-          <p className="text-sm font-medium">Набор ещё не загружен</p>
-          <p className="mx-auto mt-1 max-w-xs text-xs text-muted-foreground">
-            Готовый набор — быстрый старт. Свои фразы можно добавлять в любой момент.
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedLang(guessLang);
-              setGenerateOpen(true);
-            }}
-            className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-primary px-4 py-2.5 text-xs font-medium text-primary-foreground"
-          >
-            <Download className="size-3.5" /> Выбрать язык
-          </button>
+        <div className="space-y-2 px-2 py-2">
+          <h2 className="font-semibold">Как пользоваться</h2>
+          <p className="text-sm leading-6 text-muted-foreground">Нажмите на фразу, чтобы показать перевод крупно. «Слушать» произнесёт её вслух, если на телефоне установлен голос для этого языка.</p>
         </div>
       ) : filtered.length === 0 ? (
         <div className="rounded-2xl border-2 border-dashed border-border py-12 text-center">
@@ -461,7 +351,7 @@ export function Phrasebook() {
             {searching
               ? "Ничего не найдено"
               : favOnly
-                ? "Нет избранных фраз — жми ⭐ на карточке"
+                ? "В избранном пока нет фраз"
                 : "В этом разделе пусто"}
           </p>
           {hasFilters && (
@@ -486,80 +376,70 @@ export function Phrasebook() {
               Ищем по всем разделам · найдено {filtered.length} {plural(filtered.length, "фраза", "фразы", "фраз")}
             </p>
           )}
-          {groups ? (
-            groups.map((g) => (
-              <div key={g.meta.key}>
-                <div className="mb-2 flex items-center gap-2">
-                  <span className="text-sm font-semibold" style={{ color: g.meta.color }}>
-                    {g.meta.emoji} {g.meta.label}
-                  </span>
-                  <span className="text-[11px] text-muted-foreground tabular-nums">{g.items.length}</span>
-                  <div className="h-px flex-1 bg-border" />
+          <GroupedList groups={groups} filterKey={JSON.stringify([tripId, query, langFilter, favOnly, category])}>
+            {({ key, items, count }) => {
+              const meta = categoryMeta(key);
+              return (
+                <div key={key}>
+                  {grouped && (
+                    <div className="mb-2 flex items-center gap-2">
+                      <span className="text-sm font-semibold" style={{ color: meta?.color }}>
+                        {meta?.emoji ?? "💬"} {meta?.label ?? "Другие фразы"}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground tabular-nums">{count}</span>
+                      <div className="h-px flex-1 bg-border" />
+                    </div>
+                  )}
+                  <div className="space-y-2">
+                    {items.map((p) => (
+                      <PhraseCard
+                        key={p.id}
+                        phrase={p}
+                        onShow={setShowId}
+                        onActions={setActionsId}
+                        toggle={toggle}
+                        toggling={toggling}
+                        canEdit={canEdit}
+                        showLang={multiLang && langFilter === "all"}
+                      />
+                    ))}
+                  </div>
                 </div>
-                <div className="space-y-2">
-                  {g.items.map((p) => (
-                    <PhraseCard
-                      key={p.id}
-                      phrase={p}
-                      index={filtered.indexOf(p)}
-                      onShow={setShowIndex}
-                      onActions={setActionsId}
-                      toggle={toggle}
-                      showLang={multiLang && langFilter === "all"}
-                    />
-                  ))}
-                </div>
-              </div>
-            ))
-          ) : (
-            <div className="space-y-2">
-              <AnimatePresence initial={false}>
-                {filtered.map((p, i) => (
-                  <PhraseCard
-                    key={p.id}
-                    phrase={p}
-                    index={i}
-                    onShow={setShowIndex}
-                    onActions={setActionsId}
-                    toggle={toggle}
-                    showLang={multiLang && langFilter === "all"}
-                  />
-                ))}
-              </AnimatePresence>
-              {/* Дописать раздел через ИИ — сценарий «уже в стране, нужны ещё фразы» */}
-              {!searching && category !== "all" && (
-                <button
-                  type="button"
-                  onClick={handleMorePhrases}
-                  disabled={ai.isPending}
-                  className="flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-border text-xs font-medium text-muted-foreground transition-colors active:scale-[0.98] disabled:opacity-50"
-                >
-                  {ai.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5 text-indigo-500" />}
-                  {ai.isPending ? "ИИ сочиняет…" : `Ещё фразы раздела через ИИ${packLangName ? ` · ${packLangName.toLowerCase()}` : ""}`}
-                </button>
-              )}
-            </div>
+              );
+            }}
+          </GroupedList>
+          {/* Дописать раздел через ИИ — сценарий «уже в стране, нужны ещё фразы» */}
+          {canEdit && !searching && category !== "all" && (
+            <button
+              type="button"
+              onClick={handleMorePhrases}
+              disabled={ai.isPending}
+              className="flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-border text-xs font-medium text-muted-foreground transition-colors active:scale-[0.98] disabled:opacity-50"
+            >
+              {ai.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5 text-indigo-500" />}
+              {ai.isPending ? "ИИ сочиняет…" : `Ещё фразы раздела через ИИ${packLangName ? ` · ${packLangName.toLowerCase()}` : ""}`}
+            </button>
           )}
         </div>
       )}
 
-      <p className="px-4 text-center text-[11px] text-muted-foreground">
-        ⭐ и фразы общие для всей компании · 🔊 — голос телефона, нет голоса — «Перевод» в ⋯
-      </p>
+      {totalCount > 0 && <p className="px-2 text-sm text-muted-foreground">
+        Нажмите на фразу, чтобы показать перевод крупно. Избранное общее для всей группы.
+      </p>}
 
       {/* Оверлеи */}
-      {showIndex !== null && filtered.length > 0 && (
+      {showIndex >= 0 && (
         <ShowCard
           phrases={filtered}
-          index={Math.min(showIndex, filtered.length - 1)}
-          onIndexChange={setShowIndex}
-          onClose={() => setShowIndex(null)}
+          index={showIndex}
+          onIndexChange={(next) => setShowId(filtered[next]?.id ?? null)}
+          onClose={() => setShowId(null)}
         />
       )}
       <TrainerSheet open={trainerOpen} onOpenChange={setTrainerOpen} pool={filtered} />
-      <PhraseActionsSheet phrase={actionsPhrase} onOpenChange={(v) => !v && setActionsId(null)} onShowBig={(p) => setShowIndex(filtered.findIndex((f) => f.id === p.id))} />
+      <PhraseActionsSheet key={actionsPhrase?.id ?? ""} canEdit={canEdit} phrase={actionsPhrase} onOpenChange={(v) => !v && setActionsId(null)} onShowBig={(p) => setShowId(p.id)} />
       <AddPhraseSheet
-        open={addOpen}
+        open={canEdit && addOpen}
         onOpenChange={setAddOpen}
         tripId={tripId}
         defaultCategory={category !== "all" ? category : "basics"}
@@ -567,7 +447,7 @@ export function Phrasebook() {
         languageName={packLangName}
       />
       <GenerateSheet
-        open={generateOpen}
+        open={canEdit && generateOpen}
         onOpenChange={setGenerateOpen}
         tripId={tripId}
         selectedLang={selectedLang}
@@ -754,19 +634,21 @@ function GenerateSheet({
 }
 
 /* Карточка фразы: тап по контенту — показать крупно, снизу — быстрые действия */
-function PhraseCard({
+const PhraseCard = memo(function PhraseCard({
   phrase,
-  index,
+  toggling,
   onShow,
   onActions,
   toggle,
+  canEdit,
   showLang,
 }: {
   phrase: Phrase;
-  index: number;
-  onShow: (i: number) => void;
+  toggling: boolean;
+  onShow: (id: string) => void;
   onActions: (id: string) => void;
-  toggle: ReturnType<typeof useTogglePhraseFavorite>;
+  canEdit: boolean;
+  toggle: ReturnType<typeof useTogglePhraseFavorite>["mutate"];
   showLang?: boolean;
 }) {
   const [speaking, setSpeaking] = useState(false);
@@ -775,11 +657,7 @@ function PhraseCard({
   const langFlag = showLang ? langBadge(phrase.language) : null;
 
   return (
-    <motion.div
-      layout
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, x: -20 }}
+    <div
       className="relative overflow-hidden rounded-2xl border border-border bg-card transition-shadow"
     >
       <div className="absolute bottom-0 left-0 top-0 w-1" style={{ background: meta?.color ?? "#94a3b8" }} />
@@ -787,7 +665,7 @@ function PhraseCard({
       {/* Тап — показать крупно */}
       <button
         type="button"
-        onClick={() => onShow(index)}
+        onClick={() => onShow(phrase.id)}
         aria-label={`Показать крупно: ${phrase.ru}`}
         className="block w-full pb-2.5 pl-4 pr-3 pt-3 text-left active:bg-accent/50 transition-colors"
       >
@@ -828,16 +706,16 @@ function PhraseCard({
           <Volume2 className="size-4 shrink-0" />
           <span className="text-xs font-medium">{speaking ? "Играет…" : "Слушать"}</span>
         </button>
-        <button
+        {canEdit && <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            toggle.mutate(
+            toggle(
               { id: phrase.id, favorite: !phrase.favorite },
               { onError: (err) => toast.error("Не удалось обновить избранное", { description: err instanceof Error ? err.message : undefined }) }
             );
           }}
-          disabled={toggle.isPending}
+          disabled={toggling}
           aria-label={phrase.favorite ? "Убрать из избранного" : "Добавить в избранное"}
           aria-pressed={phrase.favorite}
           className={cn(
@@ -846,22 +724,22 @@ function PhraseCard({
           )}
         >
           <Star className={cn("size-5", phrase.favorite && "fill-current")} />
-        </button>
+        </button>}
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
             onActions(phrase.id);
           }}
-          aria-label="Ещё действия: копировать, перевести, изменить"
+          aria-label={canEdit ? "Ещё действия: копировать, перевести, изменить" : "Ещё действия: копировать, перевести"}
           className="grid size-11 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground transition-all active:scale-90"
         >
           <MoreHorizontal className="size-5" />
         </button>
       </div>
-    </motion.div>
+    </div>
   );
-}
+});
 
 /* Скелет загрузки */
 function PhraseSkeleton() {

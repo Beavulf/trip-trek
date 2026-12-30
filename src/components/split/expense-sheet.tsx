@@ -11,6 +11,7 @@ import {
   defaultDraft,
   draftFromExpense,
   draftFromRecurring,
+  equalSplitSummary,
   evaluateSplit,
   exactFromEqual,
   recentTemplates,
@@ -443,7 +444,7 @@ function ExpenseFormBody({
         </div>
 
         {/* Итог деления: что получилось или чего не хватает */}
-        <SplitSummary mode={mode} amountCents={amountCents} count={evaluation.items.length} evaluation={evaluation} currency={group.currency} />
+        {mode !== "equal" && <SplitSummary mode={mode} amountCents={amountCents} evaluation={evaluation} currency={group.currency} />}
       </div>
 
       {/* Шаблон повтора: вместо даты — число месяца */}
@@ -555,7 +556,12 @@ function ExpenseFormBody({
       )}
 
       <StickySubmit>
-        {submitted && evaluation.error && <p className="text-xs text-destructive mb-1.5">{evaluation.error}</p>}
+        {mode === "equal" && evaluation.shares && !evaluation.error && (
+          <p role="status" className="mb-1.5 px-1 text-center text-xs text-muted-foreground tabular-nums [overflow-wrap:anywhere]">
+            {equalSplitSummary(evaluation.shares, paidById, group.currency)}
+          </p>
+        )}
+        {(submitted || mode === "equal") && evaluation.error && <p role="status" className="text-xs text-destructive mb-1.5">{evaluation.error}</p>}
         <button
           type="button"
           onClick={submit}
@@ -578,24 +584,18 @@ function ExpenseFormBody({
 function SplitSummary({
   mode,
   amountCents,
-  count,
   evaluation,
   currency,
 }: {
   mode: SplitMode;
   amountCents: number;
-  count: number;
   evaluation: ReturnType<typeof evaluateSplit>;
   currency: string;
 }) {
   if (amountCents <= 0) return null;
   let text: string | null = null;
   let bad = false;
-  if (mode === "equal" && evaluation.shares && count > 0) {
-    const first = evaluation.shares[0].cents;
-    const even = evaluation.shares.every((s) => s.cents === first);
-    text = count === 1 ? "Только на одного — долгов не будет" : `${even ? "По" : "≈"} ${formatCents(first, currency)} с каждого`;
-  } else if (mode === "exact" && evaluation.remainingCents !== null) {
+  if (mode === "exact" && evaluation.remainingCents !== null) {
     const r = evaluation.remainingCents;
     bad = r !== 0;
     text = r === 0 ? "Всё распределено" : r > 0 ? `Осталось распределить ${formatCents(r, currency)}` : `Перебор на ${formatCents(-r, currency)}`;

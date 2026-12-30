@@ -1,27 +1,34 @@
 "use client";
 
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 
-// Блокирует прокрутку body когда открыт bottom sheet / modal
-// Используется в Sheet, Dialog, и порталах
+// При переходе между окнами время их жизни пересекается. Только последнее
+// закрытое окно должно возвращать прокрутку и точные исходные inline-стили.
+let locks = 0;
+let restore: (() => void) | null = null;
+
 export function useBodyScrollLock(active: boolean) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) return;
-
-    const originalStyle = window.getComputedStyle(document.body).overflow;
-    const originalPaddingRight = window.getComputedStyle(document.body).paddingRight;
-
-    // Вычисляем ширину скроллбара чтобы не было скачка
-    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
-    if (scrollbarWidth > 0) {
-      document.body.style.paddingRight = `${scrollbarWidth}px`;
+    if (locks++ === 0) {
+      const body = document.body;
+      const { overflow, paddingRight } = body.style;
+      const width = window.innerWidth - document.documentElement.clientWidth;
+      if (width > 0) {
+        body.style.paddingRight = `${parseFloat(getComputedStyle(body).paddingRight) + width}px`;
+      }
+      body.style.overflow = "hidden";
+      restore = () => {
+        body.style.overflow = overflow;
+        body.style.paddingRight = paddingRight;
+      };
     }
 
-    document.body.style.overflow = "hidden";
-
     return () => {
-      document.body.style.overflow = originalStyle;
-      document.body.style.paddingRight = originalPaddingRight;
+      if (--locks === 0) {
+        restore?.();
+        restore = null;
+      }
     };
   }, [active]);
 }

@@ -3,20 +3,14 @@
 export function DashboardSkeleton() {
   return (
     <div className="space-y-4" aria-busy="true" aria-label="Загрузка обзора">
-      {/* Hero */}
-      <div className="rounded-3xl h-56 shimmer" />
-      {/* Бюджет + три счётчика */}
-      <div className="grid grid-cols-3 lg:grid-cols-5 gap-3">
-        <div className="col-span-3 lg:col-span-2 rounded-2xl h-32 shimmer" />
-        {[0, 1, 2].map((i) => (
-          <div key={i} className="rounded-2xl h-32 shimmer" style={{ animationDelay: `${(i + 1) * 0.15}s` }} />
-        ))}
+      <div className="h-56 rounded-3xl shimmer" />
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.8fr)_minmax(20rem,1fr)] lg:gap-5">
+        <div className="space-y-4">
+          <div className="h-52 rounded-2xl shimmer" />
+          <div className="h-36 rounded-2xl shimmer" />
+        </div>
+        <div className="h-60 rounded-2xl shimmer" />
       </div>
-      {/* Следующее место + план на день */}
-      <div className="rounded-2xl h-20 shimmer" />
-      <div className="rounded-2xl h-44 shimmer" />
-      {/* Линия маршрута */}
-      <div className="rounded-2xl h-36 shimmer" />
     </div>
   );
 }

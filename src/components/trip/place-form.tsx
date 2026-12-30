@@ -5,6 +5,7 @@
 // и сабмит; dirty-математика — в lib/place-draft.ts (diffPlaceDraft).
 // Фаза 5 углубления карты: раньше две state-машины дублировали одни и те же поля.
 import { CalendarClock } from "lucide-react";
+import type { ReactNode } from "react";
 import { CATEGORY_META, CATEGORY_SHORT } from "@/lib/types";
 import { TIME_SLOTS, timeLabel } from "@/lib/time-of-day";
 import { cn } from "@/lib/utils";
@@ -17,9 +18,10 @@ interface PlaceFormProps {
   currency?: string;
   /** Префикс id полей: диалог и шит могут быть на странице одновременно */
   idPrefix?: string;
+  location?: ReactNode;
 }
 
-export function PlaceForm({ value, onChange, currency, idPrefix = "place" }: PlaceFormProps) {
+export function PlaceForm({ value, onChange, currency, idPrefix = "place", location }: PlaceFormProps) {
   const id = (field: string) => `${idPrefix}-${field}`;
   return (
     <>
@@ -30,15 +32,20 @@ export function PlaceForm({ value, onChange, currency, idPrefix = "place" }: Pla
           name="name"
           type="text"
           autoComplete="off"
+          maxLength={200}
+          required
+          placeholder="Например, музей или кафе"
           value={value.name}
           onChange={(e) => onChange({ name: e.target.value })}
           className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm input-mobile"
         />
       </div>
 
+      {location}
+
       <div>
         <div id={id("category-label")} className="text-xs text-muted-foreground mb-1.5">Категория</div>
-        <div role="group" aria-labelledby={id("category-label")} className="grid grid-cols-3 gap-1.5">
+        <div role="group" aria-labelledby={id("category-label")} className="grid grid-cols-3 min-[380px]:grid-cols-4 gap-1.5">
           {Object.entries(CATEGORY_META).map(([k, v]) => (
             <button
               key={k}
@@ -47,7 +54,7 @@ export function PlaceForm({ value, onChange, currency, idPrefix = "place" }: Pla
               onClick={() => onChange({ category: k })}
               aria-pressed={value.category === k}
               className={cn(
-                "flex flex-col items-center gap-0.5 rounded-lg py-1.5 min-h-11 text-[10px] font-medium transition-colors border",
+                "flex flex-col items-center gap-0.5 rounded-lg py-1 min-h-11 text-[11px] font-medium transition-colors border",
                 value.category === k
                   ? "border-primary bg-primary/10 text-primary"
                   : "border-border bg-secondary/50 hover:bg-accent"
@@ -84,7 +91,7 @@ export function PlaceForm({ value, onChange, currency, idPrefix = "place" }: Pla
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
+      <div className={cn("grid gap-2", !location && "sm:grid-cols-[1fr_2fr]")}>
         <div>
           <label htmlFor={id("budget")} className="text-xs text-muted-foreground mb-1 block">
             Бюджет{currency ? `, ${currency}` : ""}
@@ -94,6 +101,8 @@ export function PlaceForm({ value, onChange, currency, idPrefix = "place" }: Pla
             name="budget"
             type="number"
             inputMode="decimal"
+            min="0"
+            step="0.01"
             autoComplete="off"
             value={value.budget}
             onChange={(e) => onChange({ budget: e.target.value })}
@@ -101,11 +110,12 @@ export function PlaceForm({ value, onChange, currency, idPrefix = "place" }: Pla
             className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm input-mobile"
           />
         </div>
-        <div>
+        {!location && <div>
           <label htmlFor={id("address")} className="text-xs text-muted-foreground mb-1 block">Адрес</label>
           <input
             id={id("address")}
             name="address"
+            maxLength={300}
             type="text"
             autoComplete="off"
             value={value.address}
@@ -113,7 +123,7 @@ export function PlaceForm({ value, onChange, currency, idPrefix = "place" }: Pla
             placeholder="Адрес…"
             className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm input-mobile"
           />
-        </div>
+        </div>}
       </div>
 
       <div>
@@ -121,6 +131,7 @@ export function PlaceForm({ value, onChange, currency, idPrefix = "place" }: Pla
         <textarea
           id={id("description")}
           name="description"
+          maxLength={2000}
           value={value.description}
           onChange={(e) => onChange({ description: e.target.value })}
           placeholder="Чем интересно место…"

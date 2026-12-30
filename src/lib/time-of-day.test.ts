@@ -100,7 +100,7 @@ describe("daySections", () => {
     expect(sections[0].places).toHaveLength(2);
   });
 
-  it("смешанный день: слоты по порядку, места без слота — в 'other' в конце", () => {
+  it("смешанный день: слоты по порядку, места без слота — в 'other' перед вечером", () => {
     const places = [
       place({ id: "e1", timeOfDay: "evening" }),
       place({ id: "m1", timeOfDay: "morning" }),
@@ -108,8 +108,8 @@ describe("daySections", () => {
       place({ id: "a1", timeOfDay: "afternoon" }),
     ];
     const sections = daySections(places);
-    expect(sections.map((s) => s.key)).toEqual(["morning", "afternoon", "evening", "other"]);
-    expect(sections[3].label).toBe("Без времени");
+    expect(sections.map((s) => s.key)).toEqual(["morning", "afternoon", "other", "evening"]);
+    expect(sections[2].label).toBe("Без времени");
     expect(sections[0].places.map((p) => p.id)).toEqual(["m1"]);
   });
 

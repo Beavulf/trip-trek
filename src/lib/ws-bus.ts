@@ -83,9 +83,13 @@ export async function evictUserFromTrip(tripId: string, userId: string): Promise
   const io = holder.__tripIo;
   if (!io) return;
   try {
-    const sockets = await io.in(`trip:${tripId}`).fetchSockets();
-    for (const s of sockets) {
-      if (s.data.userId === userId) s.leave(`trip:${tripId}`);
+    // Один процесс. Учитываем ещё и незавершённый вход в комнату.
+    for (const s of io.sockets.sockets.values()) {
+      if (s.data.userId !== userId) continue;
+      const joining = s.data.pendingTripJoins?.delete(tripId);
+      if (!joining && !s.rooms.has(`trip:${tripId}`)) continue;
+      s.leave(`trip:${tripId}`);
+      s.emit("trip:access-revoked", { tripId });
     }
   } catch {
     // realtime — вспомогательный канал; неудача eviction не роняет HTTP-запрос

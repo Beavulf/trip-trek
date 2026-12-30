@@ -3,6 +3,7 @@
 import { Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MobileBottomSheet } from "../mobile-bottom-sheet";
+import { useDialogA11y } from "@/hooks/use-dialog-a11y";
 import type { MapLayerKey } from "@/lib/map-layers";
 
 export type { MapLayerKey };
@@ -63,11 +64,14 @@ export function LayersSheet({
   isDarkTheme,
   note,
 }: LayersSheetProps) {
-  if (!open) return null;
+  const panel = useDialogA11y(open, () => onOpenChange(false));
 
   return (
     <MobileBottomSheet
       open={open}
+      panelRef={panel}
+      role="dialog"
+      ariaLabel="Стиль карты"
       onOpenChange={onOpenChange}
       title="Стиль карты"
       contentClassName="space-y-3"

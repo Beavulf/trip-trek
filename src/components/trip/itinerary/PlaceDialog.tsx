@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import {
   Camera,
   CheckCircle2,
@@ -23,7 +23,7 @@ import {
   useDeletePhoto,
   useUpdatePhoto,
   useUpdatePlace,
-  useUploadPhoto,
+  useCurrentTripId,
   useDeletePlace,
   useLodgings,
   useRouteDays,
@@ -40,7 +40,8 @@ import { useDialogA11y } from "@/hooks/use-dialog-a11y";
 import { MobileBottomSheet } from "../mobile-bottom-sheet";
 import { toast } from "sonner";
 import { cn, formatLatLng } from "@/lib/utils";
-import { compressImageForUpload, ImageCompressError } from "@/lib/image-compress";
+import { getUploadQueue } from "@/lib/upload-queue/browser";
+import { GalleryUploads } from "../upload/GalleryUploads";
 import { PhotoLightbox } from "../photo-lightbox";
 import { PlaceForm } from "../place-form";
 import { MapPicker } from "../map-picker";
@@ -98,53 +99,56 @@ function PlaceDialogBody({
   /** Внутренняя навигация по маршруту: кнопки «назад/дальше» в карточке */
   onNavigate: (p: Place) => void;
 }) {
+  const reduceMotion = useReducedMotion();
   const update = useUpdatePlace();
-  const upload = useUploadPhoto();
+  const tripId = useCurrentTripId();
   const updPhoto = useUpdatePhoto();
   const delPhoto = useDeletePhoto();
   const inputRef = useRef<HTMLInputElement>(null);
   // Фокус-трап и возврат фокуса; Escape ведёт локальный обработчик ниже (свернуть форму → закрыть)
   const panelRef = useDialogA11y<HTMLDivElement>(open);
-  const [notes, setNotes] = useState(place.notes || "");
-  const [uploading, setUploading] = useState(false);
+  const [noteDraft, setNoteDraft] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const { data: days } = useRouteDays();
-  const { setActiveTab } = useTripStore();
-  const { data: placePhotos } = usePhotos(undefined, place.id);
+  const setActiveTab = useTripStore((s) => s.setActiveTab);
+  const { data: placePhotos, isError: photoError, isPending: photoLoading, error: photoFailure, refetch: refreshPhotos } = usePhotos(undefined, place.id);
 
   // Черновик редактирования; база для диффа — свежая версия места из кэша
   const [draft, setDraft] = useState<PlaceDraft>(() => draftFromPlace(place));
+  const [editBase, setEditBase] = useState<PlaceDraft>(draft);
 
   // Свежая версия места из кэша дней — статус/рейтинг/заметки отражаются сразу
   const fresh: Place =
     days?.flatMap((d) => d.places).find((p) => p.id === place.id) ?? place;
   const baseDraft = useMemo(() => draftFromPlace(fresh), [fresh]);
 
-  useEffect(() => {
-    setNotes(fresh.notes || "");
-  }, [fresh.id, fresh.notes]);
+  // После загрузки фото обновляется и маршрут. Не затираем ещё не отправленный текст.
+  const notes = noteDraft ?? fresh.notes ?? "";
+  if (noteDraft !== null && noteDraft === (fresh.notes ?? "")) setNoteDraft(null);
 
   // Escape: сначала сворачивает форму редактирования, затем закрывает диалог
   useEffect(() => {
+    if (!open || mapOpen || lightboxIdx !== null) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (editing) {
         setEditing(false);
-        resetForm();
+        setDraft(baseDraft);
       } else {
         onClose();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [editing]);
+  }, [open, editing, mapOpen, lightboxIdx, baseDraft, onClose]);
 
   const resetForm = () => setDraft(baseDraft);
 
   const day = days?.find((d) => d.id === fresh.dayId) ?? days?.find((d) => d.id === place.dayId);
-  const photos = Array.isArray(placePhotos) ? placePhotos : [];
+  const accessLost = [401, 403, 404].includes((photoFailure as { status?: number })?.status ?? 0);
+  const photos = !accessLost && Array.isArray(placePhotos) ? placePhotos : [];
 
   // Соседние места по порядку обхода маршрута (дни → слот времени → order)
   const routeSeq = useMemo(() => (days ? flatRoutePlaces(days) : []), [days]);
@@ -159,7 +163,7 @@ function PlaceDialogBody({
   const myRole = tripCtx?.participants?.find((p) => p.id === currentUserId)?.role;
   const isOwner = myRole === "owner";
   // Зритель только смотрит: API принимает правки лишь от редакторов
-  const canEdit = myRole !== "viewer";
+  const canEdit = !accessLost && !!myRole && myRole !== "viewer";
   const { data: lodgings } = useLodgings();
   const linkedLodging = fresh.lodgingId ? lodgings?.find((l) => l.id === fresh.lodgingId) : undefined;
 
@@ -193,7 +197,13 @@ function PlaceDialogBody({
   const meta = CATEGORY_META[fresh.category];
   const visited = fresh.status === "visited";
 
-  const editDirty = Object.keys(diffPlaceDraft(baseDraft, draft)).length > 0;
+  // Обновление от другого участника не превращает его правки в наш PATCH.
+  const editDirty = Object.keys(diffPlaceDraft(editBase, draft)).length > 0;
+  const startEditing = () => {
+    setEditBase(baseDraft);
+    setDraft(baseDraft);
+    setEditing(true);
+  };
 
   const saveNotes = async () => {
     try {
@@ -210,7 +220,7 @@ function PlaceDialogBody({
       return;
     }
     try {
-      await update.mutateAsync({ id: fresh.id, ...diffPlaceDraft(baseDraft, draft) });
+      await update.mutateAsync({ id: fresh.id, ...diffPlaceDraft(editBase, draft) });
       toast.success("Изменения сохранены");
       setEditing(false);
     } catch (e) {
@@ -218,29 +228,24 @@ function PlaceDialogBody({
     }
   };
 
-  const onFile = async (f: File) => {
-    if (!fresh.dayId) return;
-    setUploading(true);
-    try {
-      const compressed = await compressImageForUpload(f);
-      const fd = new FormData();
-      fd.append("file", compressed);
-      fd.append("dayId", fresh.dayId);
-      fd.append("placeId", fresh.id);
-      await upload.mutateAsync(fd);
-      toast.success("Фото добавлено к месту 📸");
-    } catch (e) {
-      toast.error(e instanceof ImageCompressError ? e.message : "Не удалось загрузить фото");
-    } finally {
-      setUploading(false);
-      if (inputRef.current) inputRef.current.value = "";
+  const onFiles = (input: HTMLInputElement) => {
+    const files = Array.from(input.files ?? []);
+    input.value = "";
+    if (!files.length) return;
+    if (!canEdit || !fresh.dayId || !tripId || !currentUserId) {
+      toast.error("Сейчас нельзя добавить фото к этому месту. Обновите маршрут.");
+      return;
     }
+    const batch = getUploadQueue().stage({
+      files, userId: currentUserId, tripId, target: { placeId: fresh.id, dayId: fresh.dayId },
+    });
+    if (!batch) toast.error("Сменился аккаунт. Выберите фото заново.");
   };
 
   const toggleVisited = async () => {
     try {
       await update.mutateAsync({ id: fresh.id, status: visited ? "planned" : "visited" });
-      toast(visited ? "Снято" : "Отмечено посещённым 🎉");
+      toast.success(visited ? "Место возвращено в план" : "Место отмечено как посещённое");
     } catch {
       toast.error("Не удалось обновить статус");
     }
@@ -268,7 +273,7 @@ function PlaceDialogBody({
       open={open}
       onOpenChange={onClose}
       maxWidthClass="sm:max-w-lg"
-      maxHeightClass="max-h-[88vh]"
+      maxHeightClass="max-h-[88dvh]"
       contentClassName="p-4 sm:p-5 space-y-4"
       panelRef={panelRef}
       role="dialog"
@@ -282,23 +287,21 @@ function PlaceDialogBody({
             {meta?.emoji}
           </div>
           <div className="min-w-0 flex-1">
-            <div className="text-xs text-muted-foreground flex items-center gap-1 flex-wrap">
-              <MapPin className="size-3 shrink-0" />
-              <span>
+            <div className="text-xs text-muted-foreground flex items-center gap-1 flex-wrap break-words">
+              <span className="min-w-0 truncate">
                 День {day?.dayNumber} · {day?.city}
               </span>
               <span
-                className="px-1.5 py-0.5 rounded text-[10px] font-medium uppercase"
-                style={{ background: `${meta?.color}18`, color: meta?.color }}
+                className="hidden sm:inline rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium"
               >
                 {meta?.label}
               </span>
             </div>
-            <h2 className="font-bold text-base sm:text-lg leading-tight mt-0.5">{fresh.name}</h2>
+            <h2 className="font-bold text-base sm:text-lg leading-tight mt-0.5 break-words line-clamp-3" title={fresh.name}>{fresh.name}</h2>
             {fresh.address && (
               <div className="text-[11px] text-muted-foreground mt-0.5 flex items-start gap-1">
                 <MapPin className="size-2.5 mt-0.5 shrink-0" />
-                <span className="line-clamp-2">{fresh.address}</span>
+                <span className="line-clamp-2 break-words">{fresh.address}</span>
               </div>
             )}
           </div>
@@ -315,7 +318,7 @@ function PlaceDialogBody({
     >
       <div className="space-y-4">
           {fresh.description && !editing && (
-            <p className="text-sm text-muted-foreground leading-relaxed">{fresh.description}</p>
+            <p className="text-sm text-foreground/90 leading-relaxed whitespace-pre-wrap break-words">{fresh.description}</p>
           )}
 
           {/* Отель перенесён в «Жильё»: сумма считается там, поэтому правка бюджета здесь на план не влияет */}
@@ -338,12 +341,13 @@ function PlaceDialogBody({
               <button
                 type="button"
                 onClick={toggleVisited}
+                aria-pressed={visited}
                 disabled={update.isPending}
                 className={cn(
                   "rounded-xl py-3 text-sm font-medium flex items-center justify-center gap-2 transition-colors min-h-11",
                   visited
                     ? "bg-green-500/10 text-green-600 border border-green-500/30"
-                    : "bg-primary text-primary-foreground"
+                    : "bg-primary/5 text-primary border border-primary/30"
                 )}
               >
                 <CheckCircle2 className="size-4" />
@@ -373,26 +377,28 @@ function PlaceDialogBody({
               <button
                 type="button"
                 onClick={() => inputRef.current?.click()}
-                disabled={uploading}
+                aria-label="Добавить фото к месту"
                 className="rounded-xl py-3 text-sm font-medium bg-secondary text-secondary-foreground flex items-center justify-center gap-2 hover:bg-accent min-h-11 disabled:opacity-50"
               >
-                {uploading ? <Loader2 className="size-4 animate-spin" /> : <Camera className="size-4" />}
-                Фото
+                <Camera className="size-4" />
+                Добавить фото
               </button>
             )}
             <input
               ref={inputRef}
               type="file"
+              multiple
               accept="image/jpeg,image/png,image/webp,image/*"
               className="hidden"
-              onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])}
+              onChange={(e) => onFiles(e.currentTarget)}
             />
           </div>
+          <GalleryUploads tripId={tripId} placeId={fresh.id} onDetails={onClose} />
 
           {/* Навигация по маршруту: посмотреть, что дальше/было раньше */}
           {(prevPlace || nextPlace) && (
             <div className="flex gap-2">
-              {prevPlace ? (
+              {prevPlace && (
                 <button
                   type="button"
                   onClick={() => onNavigate(prevPlace)}
@@ -401,12 +407,13 @@ function PlaceDialogBody({
                   aria-label="Предыдущее место маршрута"
                 >
                   <ChevronLeft className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="truncate text-muted-foreground">{prevPlace.name}</span>
+                  <span className="min-w-0 text-left">
+                    <span className="block text-[11px] text-muted-foreground">Назад</span>
+                    <span className="block truncate font-medium">{prevPlace.name}</span>
+                  </span>
                 </button>
-              ) : (
-                <div className="flex-1" aria-hidden="true" />
               )}
-              {nextPlace ? (
+              {nextPlace && (
                 <button
                   type="button"
                   onClick={() => onNavigate(nextPlace)}
@@ -414,11 +421,12 @@ function PlaceDialogBody({
                   title={`Следующее место: ${nextPlace.name}`}
                   aria-label="Следующее место маршрута"
                 >
-                  <span className="truncate text-muted-foreground">{nextPlace.name}</span>
+                  <span className="min-w-0 text-right">
+                    <span className="block text-[11px] text-muted-foreground">Дальше</span>
+                    <span className="block truncate font-medium">{nextPlace.name}</span>
+                  </span>
                   <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
                 </button>
-              ) : (
-                <div className="flex-1" aria-hidden="true" />
               )}
             </div>
           )}
@@ -428,12 +436,12 @@ function PlaceDialogBody({
           <div className="rounded-xl border border-border overflow-hidden">
             <button
               type="button"
-              onClick={() => (editing ? (setEditing(false), resetForm()) : setEditing(true))}
+              onClick={() => (editing ? (setEditing(false), resetForm()) : startEditing())}
               aria-expanded={editing}
               className="w-full flex items-center gap-2 px-3 min-h-11 text-sm font-medium hover:bg-accent/50 transition-colors text-left"
             >
               <Pencil className="size-3.5 text-muted-foreground" />
-              {editing ? "Свернуть детали" : "Название, категория, время…"}
+              {editing ? (editDirty ? "Отменить изменения" : "Свернуть детали") : "Изменить место"}
               <ChevronDown className={cn("size-4 ml-auto text-muted-foreground transition-transform", editing && "rotate-180")} />
             </button>
             <AnimatePresence initial={false}>
@@ -442,7 +450,7 @@ function PlaceDialogBody({
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: "auto", opacity: 1 }}
                   exit={{ height: 0, opacity: 0 }}
-                  transition={{ duration: 0.2 }}
+                  transition={{ duration: reduceMotion ? 0 : 0.2 }}
                   className="overflow-hidden"
                 >
                   <div className="p-3 pt-1 space-y-3 border-t border-border">
@@ -464,7 +472,7 @@ function PlaceDialogBody({
                         <MapPin className="size-3 shrink-0" />
                         <span className="truncate font-mono">
                           {formatLatLng(draft.lat, draft.lng)}
-                          {(Math.abs(draft.lat - baseDraft.lat) > 1e-7 || Math.abs(draft.lng - baseDraft.lng) > 1e-7)
+                          {(Math.abs(draft.lat - editBase.lat) > 1e-7 || Math.abs(draft.lng - editBase.lng) > 1e-7)
                             ? " · новая точка" : ""}
                         </span>
                       </p>
@@ -505,6 +513,7 @@ function PlaceDialogBody({
                   <button
                     key={d.id}
                     type="button"
+                    disabled={update.isPending}
                     onClick={() => moveToDay(d.id, d.dayNumber)}
                     aria-pressed={d.id === fresh.dayId}
                     className={cn(
@@ -573,7 +582,7 @@ function PlaceDialogBody({
               id="place-notes"
               name="notes"
               value={notes}
-              onChange={(e) => setNotes(e.target.value)}
+              onChange={(e) => setNoteDraft(e.target.value === (fresh.notes ?? "") ? null : e.target.value)}
               placeholder="Впечатления, советы…"
               rows={3}
               className="w-full rounded-lg border border-input bg-background px-3 py-2 text-base input-mobile resize-none"
@@ -593,10 +602,18 @@ function PlaceDialogBody({
 
           {/* Фото */}
           <div>
-            <div className="text-xs text-muted-foreground mb-1.5">Фото ({photos.length})</div>
-            {photos.length === 0 ? (
-              <div className="text-xs text-muted-foreground/80 italic">Пока нет фото — сделайте первое на месте</div>
-            ) : (
+            <div className="text-xs text-muted-foreground mb-1.5">Фото{placePhotos ? ` (${photos.length})` : ""}</div>
+            {photoError && (
+              <div role="alert" className="flex items-center justify-between gap-2 text-sm">
+                Не удалось обновить фото.
+                <button type="button" className="min-h-11 px-2 font-medium text-primary" onClick={() => void refreshPhotos()}>Повторить</button>
+              </div>
+            )}
+            {photoLoading && <div role="status" className="text-sm text-muted-foreground">Загружаем фото…</div>}
+            {!photoLoading && !photoError && photos.length === 0 && (
+              <div className="text-xs text-muted-foreground">{canEdit ? "Здесь появятся снимки, добавленные к этому месту." : "У этого места пока нет фото."}</div>
+            )}
+            {photos.length > 0 && (
               <div className="grid grid-cols-3 gap-1.5">
                 {photos.map((ph, i) => (
                   <button
@@ -632,7 +649,7 @@ function PlaceDialogBody({
       />
 
       {/* Лайтбокс — вне overlay, чтобы клики YARL не всплывали и не закрывали диалог */}
-      {lightboxIdx !== null && (
+      {lightboxIdx !== null && !accessLost && (
         <PhotoLightbox
           open
           index={lightboxIdx}
@@ -654,12 +671,12 @@ function PlaceDialogBody({
             }
           }}
           onDelete={deletePhoto}
-          canDelete={(p) => isOwner || p.userId === currentUserId}
+          canDelete={(p) => canEdit && (isOwner || p.userId === currentUserId)}
           pendingDelete={delPhoto.isPending}
-          onToggleFavorite={togglePhotoFavorite}
+          onToggleFavorite={canEdit ? togglePhotoFavorite : undefined}
           favoritePending={updPhoto.isPending}
           onSaveEdit={savePhotoEdit}
-          canEdit={(p) => isOwner || p.userId === currentUserId}
+          canEdit={(p) => canEdit && (isOwner || p.userId === currentUserId)}
         />
       )}
     </>

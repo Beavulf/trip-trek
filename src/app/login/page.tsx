@@ -1,9 +1,10 @@
-import { Suspense } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { Loader2 } from "lucide-react";
 import { getPublicShowcase } from "@/lib/app-config";
-import { LANDING_SEEN_COOKIE, landingRedirectTarget } from "@/app/landing/showcase";
+import { LANDING_SEEN_COOKIE, landingRedirectTarget, sanitizeInviteParam } from "@/app/landing/showcase";
+import { safeCallback } from "@/lib/safe-callback";
+import { EntryShell } from "./entry-shell";
+import { AndroidDownload } from "@/components/android-download";
 import { LoginForm, type LoginFormProps } from "./login-form";
 
 // Режим регистрации (закрыта ли, нужен ли инвайт-код) и контакт читаем на сервере и отдаём форме
@@ -11,7 +12,7 @@ import { LoginForm, type LoginFormProps } from "./login-form";
 // Сегмент динамический (см. layout.tsx), так что настройки из админки действуют без пересборки.
 export const dynamic = "force-dynamic";
 
-async function loadOptions(): Promise<LoginFormProps> {
+async function loadOptions(): Promise<Pick<LoginFormProps, "registrationEnabled" | "inviteRequired" | "contactTelegram">> {
   try {
     const s = await getPublicShowcase();
     return { registrationEnabled: s.registrationEnabled, inviteRequired: s.inviteRequired, contactTelegram: s.contactTelegram };
@@ -39,16 +40,25 @@ export default async function LoginPage({
   if (target) redirect(target);
 
   const options = await loadOptions();
+  const inviteCode = sanitizeInviteParam(params.code) ?? "";
+  const mode = Array.isArray(params.mode) ? params.mode[0] : params.mode;
+  const callbackUrl = safeCallback(Array.isArray(params.callbackUrl) ? params.callbackUrl[0] : params.callbackUrl);
+  const initialMode = mode === "register" || (mode !== "login" && inviteCode) ? "register" : "login";
   return (
-    // useSearchParams в форме требует Suspense
-    <Suspense
-      fallback={
-        <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-orange-500 via-rose-500 to-violet-600">
-          <Loader2 className="size-8 text-white animate-spin" />
-        </div>
-      }
-    >
-      <LoginForm {...options} />
-    </Suspense>
+    <EntryShell>
+      {params.push === "check" && (
+        <p role="status" className="mb-3 rounded-xl border border-border p-3 text-sm">
+          Вы вышли из аккаунта. Не удалось подтвердить отключение уведомлений. На общем устройстве запретите их для TripTrek в настройках браузера.
+        </p>
+      )}
+      <LoginForm
+        key={JSON.stringify([initialMode, inviteCode, callbackUrl])}
+        {...options}
+        android={<AndroidDownload placement="login" />}
+        initialMode={initialMode}
+        inviteCode={inviteCode}
+        callbackUrl={callbackUrl}
+      />
+    </EntryShell>
   );
 }

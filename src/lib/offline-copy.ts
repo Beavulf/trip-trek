@@ -5,6 +5,16 @@
 const PREFIX = "tt_offline_";
 const USER_KEY = `${PREFIX}user`;
 
+// Вложенный идентификатор владельца проверяется и при чтении, и перед записью.
+export const travelPackKey = (tripId: string) => `${PREFIX}pack_${tripId}`;
+export const OFFLINE_UPDATE = "triptrek:offline-update";
+let generation = 0;
+export const offlineGeneration = () => generation;
+
+export function notifyOfflineChange() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(OFFLINE_UPDATE));
+}
+
 export type OfflineKind = "checklist" | "info";
 
 const copyKey = (kind: OfflineKind, tripId: string) => `${PREFIX}${kind}_${tripId}`;
@@ -42,14 +52,67 @@ export const saveOfflineUser = (user: unknown) => write(USER_KEY, user);
 
 export const readOfflineUser = <T>() => read<T>(USER_KEY);
 
+/** Копия выручает без сети. Сбой сервера не подтверждает ни вход, ни выход. */
+export async function fetchSession<T extends { id: string }>(load: () => Promise<Response>): Promise<{ user: T | null }> {
+  let response: Response;
+  try {
+    response = await load();
+  } catch (error) {
+    const user = readOfflineUser<T>();
+    if (user?.id) return { user };
+    throw error;
+  }
+  if (response.status === 401 || response.status === 403) {
+    clearOfflineData();
+    return { user: null };
+  }
+  if (!response.ok) throw new Error("Сессия недоступна");
+  const body = await response.json();
+  if (body?.user === null) {
+    clearOfflineData();
+    return { user: null };
+  }
+  if (typeof body?.user?.id !== "string" || !body.user.id) throw new Error("Некорректный ответ сервера");
+  const previous = readOfflineUser<T>();
+  if (previous && previous.id !== body.user.id) clearOfflineData();
+  saveOfflineUser(body.user);
+  return { user: body.user };
+}
+
+/** Отозванная поездка не должна вернуться при следующей потере сети. */
+export function forgetOfflineTrip(tripId: string) {
+  try {
+    generation++;
+    const owner = readOfflineUser<{ id: string }>()?.id;
+    const cache = storage();
+    if (owner && cache) {
+      const prefix = `${PREFIX}expenses_${JSON.stringify([owner, tripId])}`;
+      for (const key of Object.keys(cache)) {
+        if (key === prefix || key.startsWith(`${prefix}:`)) cache.removeItem(key);
+      }
+    }
+    storage()?.removeItem(travelPackKey(tripId));
+    storage()?.removeItem(`${PREFIX}mobile_pack_${tripId}`);
+    storage()?.removeItem(copyKey("info", tripId));
+    storage()?.removeItem(copyKey("checklist", tripId));
+  } catch {
+    // Браузер может запретить доступ к хранилищу.
+  } finally {
+    notifyOfflineChange();
+  }
+}
+
 /** Сервер сказал, что сессии нет, или человек вышел: на устройстве не остаётся ни его данных, ни входа */
 export function clearOfflineData() {
+  generation++;
   const s = storage();
   if (!s) return;
   try {
     for (const key of Object.keys(s)) if (key.startsWith(PREFIX)) s.removeItem(key);
   } catch {
     // запрещено: копии всё равно не читаются
+  } finally {
+    notifyOfflineChange();
   }
 }
 
@@ -66,6 +129,11 @@ export async function fetchWithOfflineCopy<T>(kind: OfflineKind, tripId: string,
     if (copy !== null) return copy;
     throw e;
   }
+  if ([401, 403, 404].includes(response.status)) {
+    forgetOfflineTrip(tripId);
+    throw Object.assign(new Error(`Нет доступа к поездке (${response.status})`), { status: response.status });
+  }
+  if (!response.ok) throw new Error("Не удалось обновить данные поездки");
   const data = await parse(response);
   saveOfflineCopy(kind, tripId, data);
   return data;

@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { initialTripBudget } from "@/lib/budget/money";
+import { buildInitialDays, dayDateFor, dayEndFor, MAX_INITIAL_DAYS } from "@/lib/trip-days";
+import { keyToStoredDate } from "@/lib/lodging";
 import { db } from "@/lib/db";
 import { requireUser, requireTripMember } from "@/lib/api-auth";
-import { getPlanLimits } from "@/lib/app-config";
+import { getPlanLimits, tripCreateGate } from "@/lib/app-config";
+import { tripMemberCapacity } from "@/lib/trip-join";
 import { isPremiumUser } from "@/lib/premium";
 
 const PREMIUM_LIMITS = {
@@ -14,29 +18,35 @@ export async function GET(req: NextRequest) {
   const { user, response } = await requireUser(req);
   if (response) return response;
 
-  const dbUser = await db.user.findUnique({ where: { id: user!.id } });
+  const dbUser = await db.user.findUnique({ where: { id: user!.id }, select: { plan: true, planExpiry: true } });
   if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
   const premium = isPremiumUser(dbUser);
   // Лимиты free-плана настраиваются админом (Настройки → Приложение)
-  const freeLimits = await getPlanLimits();
+  const [freeLimits, settings, trips] = await Promise.all([
+    getPlanLimits(),
+    db.appSettings.findUnique({ where: { id: "app" }, select: { selfUpgradeEnabled: true } }),
+    db.tripMember.findMany({
+      where: { userId: user!.id, role: "owner" },
+      select: {
+        tripId: true,
+        trip: { select: { _count: { select: { members: { where: { role: { not: "viewer" } } } } } } },
+      },
+    }),
+  ]);
   const limits = premium ? PREMIUM_LIMITS : freeLimits;
-  const tripCount = await db.tripMember.count({ where: { userId: user!.id, role: "owner" } });
-
-  const trips = await db.tripMember.findMany({
-    where: { userId: user!.id, role: "owner" },
-    include: { trip: { select: { members: true } } },
-  });
+  const tripCount = trips.length;
   const tripLimits = trips.map((m) => ({
     tripId: m.tripId,
-    memberCount: m.trip.members.length,
+    memberCount: m.trip._count.members,
     maxMembers: limits.maxMembers === Infinity ? null : limits.maxMembers,
-    canInvite: m.trip.members.length < limits.maxMembers,
+    canInvite: m.trip._count.members < limits.maxMembers,
   }));
 
   return NextResponse.json({
     plan: premium ? "premium" : "free",
     isPremium: premium,
+    selfUpgradeEnabled: settings?.selfUpgradeEnabled === true,
     planExpiry: dbUser.planExpiry,
     limits: {
       maxTrips: limits.maxTrips === Infinity ? null : limits.maxTrips,
@@ -55,41 +65,33 @@ export async function POST(req: NextRequest) {
   const { user, response } = await requireUser(req);
   if (response) return response;
 
-  const body = await req.json();
-  const { title, destination, startDate, totalDays, totalBudget, displayName, emoji, color, coverEmoji, coverColor } = body;
+  const body = await req.json().catch(() => null);
+  const budget = initialTripBudget(body?.totalBudget);
+  if (budget === null) return NextResponse.json({ error: "Проверьте сумму бюджета" }, { status: 400 });
+  const { title, destination, startDate, totalDays, displayName, emoji, color, coverEmoji, coverColor } = body ?? {};
 
-  if (!title) {
+  if (typeof title !== "string" || !title.trim()) {
     return NextResponse.json({ error: "title required" }, { status: 400 });
   }
 
-  const dbUser = await db.user.findUnique({ where: { id: user!.id } });
-  if (!dbUser) return NextResponse.json({ error: "User not found" }, { status: 404 });
-
-  const premium = isPremiumUser(dbUser);
-  const { maxTrips: freeMaxTrips } = await getPlanLimits();
-  const maxTrips = premium ? Infinity : freeMaxTrips;
-
-  const tripCount = await db.tripMember.count({ where: { userId: user!.id, role: "owner" } });
-  if (tripCount >= maxTrips) {
-    return NextResponse.json(
-      {
-        error: "Лимит поездок исчерпан",
-        upgrade: true,
-        current: tripCount,
-        max: maxTrips === Infinity ? null : maxTrips,
-      },
-      { status: 403 }
-    );
+  const count = totalDays ?? 12;
+  if (!Number.isInteger(count) || count < 1 || count > MAX_INITIAL_DAYS ||
+      (startDate !== undefined && (typeof startDate !== "string" || !keyToStoredDate(startDate))) ||
+      (destination != null && typeof destination !== "string")) {
+    return NextResponse.json({ error: "Проверьте даты и направление" }, { status: 400 });
   }
-
-  const trip = await db.trip.create({
+  const start = dayDateFor(new Date(startDate ?? Date.now()), 1);
+  // Старый клиент создавал маршрут без дней. Новая форма явно передаёт выбор владельца.
+  const days = body.createDays === true ? buildInitialDays(start, count, destination ?? "") : null;
+  const result = await tripCreateGate(user!.id, (tx) => tx.trip.create({
     data: {
-      title,
+      title: title.trim().slice(0, 100),
       creationSource: "blank",
-      destination: destination || "Unknown",
-      startDate: new Date(startDate || Date.now()),
-      totalDays: totalDays || 12,
-      totalBudget: totalBudget || 1100,
+      destination: destination?.trim().slice(0, 100) || "Направление не указано",
+      startDate: start,
+      totalDays: count,
+      ...(days && { endDate: dayEndFor(start, days.length), days: { create: days } }),
+      totalBudget: budget,
       coverEmoji: coverEmoji || emoji || "🌏",
       coverColor: coverColor || color || "#f97316",
       members: {
@@ -103,35 +105,30 @@ export async function POST(req: NextRequest) {
       },
     },
     include: { members: true },
-  });
-
-  return NextResponse.json(trip);
+  }));
+  if (!result.ok) return NextResponse.json(result.body, { status: result.status });
+  return NextResponse.json(result.trip);
 }
 
 // PATCH /api/limits — лимит участников при приглашении
 export async function PATCH(req: NextRequest) {
-  const { user, response } = await requireUser(req);
+  const { response } = await requireUser(req);
   if (response) return response;
 
-  const body = await req.json();
-  const { tripId } = body;
-  if (!tripId) return NextResponse.json({ error: "tripId required" }, { status: 400 });
+  const { tripId } = await req.json().catch(() => null) ?? {};
+  if (typeof tripId !== "string" || !tripId) return NextResponse.json({ error: "tripId required" }, { status: 400 });
 
   const { response: memberResp } = await requireTripMember(req, tripId);
   if (memberResp) return memberResp;
 
-  const dbUser = await db.user.findUnique({ where: { id: user!.id } });
-  const premium = dbUser ? isPremiumUser(dbUser) : false;
-  const { maxMembers: freeMaxMembers } = await getPlanLimits();
-  const maxMembers = premium ? Infinity : freeMaxMembers;
-
-  const memberCount = await db.tripMember.count({ where: { tripId } });
+  const members = await db.tripMember.findMany({ where: { tripId }, select: { userId: true, role: true } });
+  const { current: memberCount, maxMembers } = await tripMemberCapacity(members);
 
   if (memberCount >= maxMembers) {
     return NextResponse.json(
       {
         canInvite: false,
-        error: `Лимит участников (${maxMembers}) исчерпан. Перейди на Premium.`,
+        error: `Лимит участников (${maxMembers}) исчерпан. Владелец поездки может перейти на Premium.`,
         upgrade: true,
         current: memberCount,
         max: maxMembers === Infinity ? null : maxMembers,
